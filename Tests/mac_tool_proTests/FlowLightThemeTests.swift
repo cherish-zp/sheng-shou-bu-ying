@@ -42,8 +42,38 @@ final class FlowLightThemeTests: XCTestCase {
         let before = glass.layer!.sublayers?.count ?? 0
         glass.apply(skin: .stardust)
         let after = glass.layer!.sublayers?.count ?? 0
-        XCTAssertNotEqual(before, after, "换肤必须重建子层（静谧 1 blob → 星尘 2 blob+18 星点）")
+        XCTAssertNotEqual(before, after, "换肤必须重建子层（静谧 3 blob → 星尘 2 blob+20 星点）")
         XCTAssertEqual(glass.skin, .stardust)
+    }
+
+    /// 幻彩流光 1:1 结构：双 conic 彩环（容器+遮罩+conic 子层）。
+    func test_flowingGlass_prismaticHasConicRings() {
+        let glass = FlowingGlassView(skin: .prismaticFlow)
+        glass.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        var names: [String] = []
+        func walk(_ layer: CALayer) {
+            if let name = layer.value(forKey: "name") as? String { names.append(name) }
+            layer.sublayers?.forEach(walk)
+        }
+        walk(glass.layer!)
+        XCTAssertEqual(names.filter { $0.hasSuffix("-conic") }.count, 2,
+                       "幻彩流光必须有两个 conic 彩环（光谱环+丝带环）")
+        XCTAssertEqual(names.filter { $0.hasPrefix("ring-") && !$0.hasSuffix("-conic") }.count, 2,
+                       "每个彩环应有独立容器（挂径向羽化遮罩）")
+    }
+
+    /// 流星 1:1 结构：6 条独立流星层。
+    func test_flowingGlass_meteorHasSixStreaks() {
+        let glass = FlowingGlassView(skin: .meteor)
+        glass.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        var names: [String] = []
+        func walk(_ layer: CALayer) {
+            if let name = layer.value(forKey: "name") as? String { names.append(name) }
+            layer.sublayers?.forEach(walk)
+        }
+        walk(glass.layer!)
+        XCTAssertEqual(names.filter { $0.hasPrefix("meteor-") }.count, 6,
+                       "流星皮肤必须有 6 条错峰流星（官方分布）")
     }
 
     // MARK: - 渲染回归网（白屏历史问题的决定性防线）

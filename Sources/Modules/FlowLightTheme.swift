@@ -1,12 +1,14 @@
 import AppKit
 import QuartzCore
 
-/// 皮肤背景引擎（对标浮引逆向结论）：纯 Core Animation blob 渲染——
-/// 底渐变（axial）+ 径向渐变 blob 编排 + 装饰层（网格/星点/流星），
-/// 无图片序列、无发射器、无 Metal。规格来自 SkinBackdropPlan（每皮肤一套编排）。
+/// 皮肤背景引擎（1:1 对标浮引官网 fg.vkr.me 动效语言）：
+/// 底渐变 + 径向 blob（ease-in-out 往返漂移/缩放，负相位起始）+
+/// conic 彩环（径向羽化遮罩成环，旋转+形变 morph）+
+/// 装饰层（网格 / 闪烁星尘（紫晕辉光）/ 流星群（白头紫尾+生长））。
+/// 纯 Core Animation，无图片/无发射器/无 Metal（浮引同款约束）。
 ///
-/// 性能契约（浮引同款）：面板不可见即暂停（occlusionState + layer.speed）；
-/// 尊重系统「减弱动态效果」（静态渲染）；单皮肤 blob ≤ 6 + 装饰层。
+/// 性能契约：面板不可见即暂停（occlusionState + layer.speed）；尊重系统
+/// 「减弱动态效果」（静态渲染）；blob ≤6、环 ≤2、流星 ≤6、星点 ≤24。
 public enum FlowLightMotion {
     /// blob 调色板轮换间隔（幻彩流光）。
     public static let paletteRotationInterval: TimeInterval = 8
@@ -17,8 +19,8 @@ public enum FlowLightMotion {
     }
 }
 
-/// 皮肤背景视图：backing layer 为容器层（底渐变 + blob 子层 + 装饰层）。
-/// 监听 skinDidChange 即时换肤（重建子层），窗口不可见即暂停动画。
+/// 皮肤背景视图：backing layer 为容器层。监听 skinDidChange 即时换肤，
+/// 窗口不可见即暂停动画（浮引 viewDidHide/layer.speed 同款语义）。
 public final class FlowingGlassView: NSView {
 
     /// 当前渲染的皮肤。
@@ -27,6 +29,8 @@ public final class FlowingGlassView: NSView {
     private let container = CALayer()
     private let baseGradient = CAGradientLayer()
     private var blobLayers: [CAGradientLayer] = []
+    private var ringContainers: [CALayer] = []
+    private var ringConics: [CAGradientLayer] = []
     private var decorationLayers: [CALayer] = []
     private var paletteTimer: Timer?
     private var paletteIndex = 0
@@ -73,13 +77,12 @@ public final class FlowingGlassView: NSView {
     }
 
     @objc private func skinDidChange(_ notification: Notification) {
-        // 预览与提交都走同一广播；玻璃只关心最终生效皮肤
         let target = SkinStore.shared.currentSkin
         guard target != skin else { return }
         apply(skin: target)
     }
 
-    /// 切换皮肤：重建全部子层（幂等，≤30 层重建成本可忽略）。
+    /// 切换皮肤：重建全部子层（幂等，≤40 层重建成本可忽略）。
     public func apply(skin: SkinThemeID) {
         self.skin = skin
         rebuild()
@@ -104,10 +107,8 @@ public final class FlowingGlassView: NSView {
     private func rebuild() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        blobLayers.forEach { $0.removeFromSuperlayer() }
-        decorationLayers.forEach { $0.removeFromSuperlayer() }
-        blobLayers = []
-        decorationLayers = []
+        (blobLayers + ringContainers + decorationLayers).forEach { $0.removeFromSuperlayer() }
+        blobLayers = []; ringContainers = []; ringConics = []; decorationLayers = []
         paletteTimer?.invalidate()
         paletteTimer = nil
         paletteIndex = 0
@@ -118,20 +119,59 @@ public final class FlowingGlassView: NSView {
         baseGradient.startPoint = CGPoint(x: 0, y: 0)
         baseGradient.endPoint = CGPoint(x: 1, y: 1)
 
-        for blob in spec.blobs {
-            let layer = CAGradientLayer()
-            layer.type = .radial
-            layer.colors = [blob.color.cgColor, NSColor.clear.cgColor]
-            layer.startPoint = CGPoint(x: 0.5, y: 0.5)
-            layer.endPoint = CGPoint(x: 1.0, y: 0.5)
-            container.addSublayer(layer)
-            blobLayers.append(layer)
+        for (index, blob) in spec.blobs.enumerated() {
+            let blobLayer = CAGradientLayer()
+            blobLayer.type = .radial
+            if let mid = blob.midColor {
+                blobLayer.colors = [blob.innerColor.cgColor, mid.cgColor, NSColor.clear.cgColor]
+                blobLayer.locations = [0, NSNumber(value: Double(blob.midLocation)), 1]
+            } else {
+                blobLayer.colors = [blob.innerColor.cgColor, NSColor.clear.cgColor]
+            }
+            blobLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+            blobLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+            blobLayer.name = "blob-\(index)"
+            container.addSublayer(blobLayer)
+            blobLayers.append(blobLayer)
+        }
+
+        for (index, ring) in spec.rings.enumerated() {
+            // 结构：环容器（挂径向羽化遮罩）→ conic 子层（旋转形变在子层，遮罩不动）
+            let ringContainer = CALayer()
+            ringContainer.name = "ring-\(index)"
+            ringContainer.opacity = Float(ring.alpha)
+
+            let mask = CAGradientLayer()
+            mask.type = .radial
+            let innerStop = ring.innerRadius / ring.outerRadius
+            mask.colors = [NSColor.clear.cgColor, NSColor.black.cgColor,
+                           NSColor.black.cgColor, NSColor.clear.cgColor]
+            mask.locations = [
+                NSNumber(value: Double(max(0, innerStop - 0.06))),
+                NSNumber(value: Double(min(1, innerStop + 0.02))),
+                0.93, 1.0,
+            ]
+            mask.startPoint = CGPoint(x: 0.5, y: 0.5)
+            mask.endPoint = CGPoint(x: 1.0, y: 0.5)
+            ringContainer.mask = mask
+
+            let conic = CAGradientLayer()
+            conic.type = .conic
+            conic.colors = ring.conicColors.map(\.cgColor)
+            conic.startPoint = CGPoint(x: 0.5, y: 0.5)   // conic 以 startPoint 为圆心
+            conic.endPoint = CGPoint(x: 0.5, y: 0.0)     // 起始角向上；旋转由动画承担
+            conic.name = "ring-\(index)-conic"
+            ringContainer.addSublayer(conic)
+            container.addSublayer(ringContainer)
+            ringContainers.append(ringContainer)
+            ringConics.append(conic)
         }
 
         installDecoration(spec.decoration)
 
         if !reduceMotion {
-            attachAnimations(spec: spec)
+            attachBlobAnimations(spec: spec)
+            attachRingAnimations(spec: spec)
             schedulePaletteRotation(spec: spec)
         }
         layoutLayers()
@@ -151,41 +191,51 @@ public final class FlowingGlassView: NSView {
             grid.name = "grid"
             container.addSublayer(grid)
             decorationLayers.append(grid)
-        case .stars(let count, let color):
-            // 伪随机（黄金比例散点）：确定性布局，不闪不跳
-            for index in 0..<count {
+        case .stars(let field):
+            for index in 0..<field.count {
                 let dot = CALayer()
                 let golden = CGFloat(index) * 0.6180339887
                 let x = (golden + 0.13 * CGFloat(index % 5)).truncatingRemainder(dividingBy: 1)
                 let y = ((golden * 1.37) + 0.29 * CGFloat(index % 3)).truncatingRemainder(dividingBy: 1)
-                let size: CGFloat = 1.2 + CGFloat(index % 3) * 0.7
-                dot.backgroundColor = color.cgColor
-                dot.cornerRadius = size / 2
-                dot.opacity = 0.35 + Float(index % 4) * 0.15
+                dot.backgroundColor = field.color.cgColor
+                dot.cornerRadius = 1.5
+                // 官方双层辉光：白晕 + 紫晕（shadow 模拟外圈紫晕）
+                dot.shadowColor = field.glowColor.cgColor
+                dot.shadowRadius = 6
+                dot.shadowOpacity = 0.7
+                dot.shadowOffset = .zero
+                dot.opacity = 0.2
                 dot.name = "star-\(index)"
                 dot.setValue(NSValue(point: NSPoint(x: x, y: y)), forKey: "skinAnchor")
                 container.addSublayer(dot)
                 decorationLayers.append(dot)
             }
-        case .meteor(let color, let period):
-            let meteor = CAGradientLayer()
-            meteor.type = .axial
-            meteor.colors = [NSColor.clear.cgColor, color.cgColor, NSColor.clear.cgColor]
-            meteor.startPoint = CGPoint(x: 0, y: 0)
-            meteor.endPoint = CGPoint(x: 1, y: 0)
-            meteor.name = "meteor"
-            if !reduceMotion {
-                // 淡入淡出键帧；位置轨迹在 layout 后由 remountMeteorSweepIfNeeded 挂载
-                let opacity = CAKeyframeAnimation(keyPath: "opacity")
-                let visible = 0.18
-                opacity.values = [0.0, 1.0, 0.0, 0.0]
-                opacity.keyTimes = [0, NSNumber(value: visible * 0.4), NSNumber(value: visible), 1]
-                opacity.duration = period
-                opacity.repeatCount = .infinity
-                meteor.add(opacity, forKey: "meteorFade")
+        case .meteors(let streaks):
+            for (index, streak) in streaks.enumerated() {
+                let meteor = CAGradientLayer()
+                meteor.type = .axial
+                // 官方流星渐变：白头 → 淡蓝 38% → 淡紫 66% → 透明尾
+                meteor.colors = [
+                    NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.85).cgColor,
+                    NSColor(srgbRed: 0.878, green: 0.922, blue: 1.0, alpha: 0.36).cgColor,
+                    NSColor(srgbRed: 0.867, green: 0.6, blue: 1.0, alpha: 0.12).cgColor,
+                    NSColor.clear.cgColor,
+                ]
+                meteor.startPoint = CGPoint(x: 0, y: 0.5)
+                meteor.endPoint = CGPoint(x: 1, y: 0.5)
+                meteor.cornerRadius = 1
+                // 双层辉光
+                meteor.shadowColor = NSColor(srgbRed: 0.678, green: 0.588, blue: 1.0, alpha: 1).cgColor
+                meteor.shadowRadius = 7
+                meteor.shadowOpacity = 0.35
+                meteor.shadowOffset = .zero
+                meteor.opacity = 0
+                meteor.name = "meteor-\(index)"
+                meteor.setValue(NSValue(point: NSPoint(x: streak.startX, y: streak.startY)),
+                                forKey: "skinAnchor")
+                container.addSublayer(meteor)
+                decorationLayers.append(meteor)
             }
-            container.addSublayer(meteor)
-            decorationLayers.append(meteor)
         }
     }
 
@@ -200,17 +250,33 @@ public final class FlowingGlassView: NSView {
 
         let spec = skin.backdropSpec
         let maxDim = max(bounds.width, bounds.height)
+
+        // blob：frame 以 position 为锚（动画只动 position/scale）
         for (index, blob) in spec.blobs.enumerated() where index < blobLayers.count {
-            let layer = blobLayers[index]
+            let blobLayer = blobLayers[index]
             let diameter = blob.radius * 2 * maxDim
-            // blob frame 以中心点为锚（position 动画只动 position）
-            layer.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
-            layer.position = point(for: blob, in: bounds)
+            blobLayer.bounds = CGRect(x: 0, y: 0, width: diameter,
+                                      height: diameter * blob.squash)
+            blobLayer.position = point(for: blob.center, in: bounds)
+        }
+
+        // 彩环：容器方形（外径为边长一半），conic 铺满容器
+        for (index, ring) in spec.rings.enumerated() where index < ringContainers.count {
+            let ringContainer = ringContainers[index]
+            let diameter = ring.outerRadius * 2 * maxDim
+            ringContainer.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+            ringContainer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            if let mask = ringContainer.mask {
+                mask.frame = ringContainer.bounds
+            }
+            if index < ringConics.count {
+                ringConics[index].frame = ringContainer.bounds
+            }
         }
 
         for layer in decorationLayers {
-            switch layer.name ?? "" {
-            case "grid":
+            let name = layer.name ?? ""
+            if name == "grid" {
                 guard case .grid(let color, let spacing) = spec.decoration else { break }
                 let path = CGMutablePath()
                 let step = max(spacing * min(bounds.width, bounds.height), 12)
@@ -229,105 +295,238 @@ public final class FlowingGlassView: NSView {
                 layer.frame = bounds
                 (layer as? CAShapeLayer)?.path = path
                 (layer as? CAShapeLayer)?.strokeColor = color.cgColor
-            case "meteor":
-                guard case .meteor = spec.decoration else { break }
-                layer.bounds = CGRect(x: 0, y: 0, width: bounds.width * 0.22, height: 1.6)
-                layer.position = meteorPosition(progress: 0, in: bounds)
-                layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-            default:
-                // 星点：skinAnchor 存相对坐标
+            } else if name.hasPrefix("star-") {
+                guard case .stars = spec.decoration else { break }
                 if let anchor = layer.value(forKey: "skinAnchor") as? NSValue {
                     let p = anchor.pointValue
-                    layer.frame = CGRect(x: bounds.width * CGFloat(p.x) - 1,
-                                         y: bounds.height * CGFloat(p.y) - 1,
-                                         width: 2.4, height: 2.4)
+                    layer.bounds = CGRect(x: 0, y: 0, width: 3, height: 3)
+                    layer.position = CGPoint(x: bounds.width * CGFloat(p.x),
+                                             y: bounds.height * CGFloat(p.y))
                 }
+            } else if name.hasPrefix("meteor-") {
+                guard case .meteors(let streaks) = spec.decoration else { break }
+                let index = Int(name.dropFirst("meteor-".count)) ?? 0
+                guard index < streaks.count else { break }
+                let streak = streaks[index]
+                layer.bounds = CGRect(x: 0, y: 0,
+                                      width: streak.length * bounds.width, height: 2)
+                layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+                layer.position = meteorPosition(for: streak, progress: 0, in: bounds)
+                layer.setAffineTransform(CGAffineTransform(
+                    rotationAngle: CGFloat(streak.angleDegrees) * .pi / 180 * -1))
             }
         }
         CATransaction.commit()
     }
 
-    /// blob 当前锚点（基准中心；动画挂上后由动画驱动，模型值供无动画态使用）。
-    private func point(for blob: SkinBlob, in bounds: CGRect) -> CGPoint {
-        CGPoint(x: bounds.width * blob.center.x, y: bounds.height * blob.center.y)
+    private func point(for center: CGPoint, in bounds: CGRect) -> CGPoint {
+        CGPoint(x: bounds.width * center.x, y: bounds.height * center.y)
     }
 
-    private func meteorPosition(progress: Double, in bounds: CGRect) -> CGPoint {
-        // 右上 → 左下 对角划过
-        let start = CGPoint(x: bounds.width * 1.05, y: bounds.height * 1.02)
-        let end = CGPoint(x: -bounds.width * 0.05, y: bounds.height * 0.15)
+    /// 流星飞行轨迹：起点沿 -22° 方向（视觉左下）移动 length×3。
+    private func meteorPosition(for streak: SkinMeteorStreak, progress: Double,
+                                in bounds: CGRect) -> CGPoint {
+        let start = point(for: CGPoint(x: streak.startX, y: streak.startY), in: bounds)
+        let radians = CGFloat(streak.angleDegrees) * .pi / 180
+        let travel = streak.length * bounds.width * 3
+        // angleDegrees=-22：视觉上向左下飞行（x 减小、y 减小——AppKit y 向上）
+        let dx = -cos(radians) * travel
+        let dy = sin(radians) * travel
         let t = CGFloat(progress)
-        return CGPoint(x: start.x + (end.x - start.x) * t,
-                       y: start.y + (end.y - start.y) * t)
+        return CGPoint(x: start.x + dx * t, y: start.y + dy * t)
     }
 
-    // MARK: - 动画编排
+    // MARK: - 动画编排（官方语言：ease-in-out alternate + 负相位）
 
-    private func attachAnimations(spec: SkinBackdropSpec) {
+    /// blob 动画：位置 A→B 往返 + 缩放 1→toScale 往返 + 透明度呼吸 + 摇摆。
+    private func attachBlobAnimations(spec: SkinBackdropSpec) {
         let bounds = self.bounds
+        let now = CACurrentMediaTime()
         for (index, blob) in spec.blobs.enumerated() where index < blobLayers.count {
-            let layer = blobLayers[index]
-            // 漂移：正弦轨迹关键帧（60 采样点，线性计时足够平滑）
-            let samples = 60
-            var positions: [NSValue] = []
-            for step in 0..<samples {
-                let t = Double(step) / Double(samples) * 2 * .pi
-                let dx = blob.amplitude.x * CGFloat(cos(t))
-                let dy = blob.amplitude.y * CGFloat(sin(t))
-                positions.append(NSValue(point: NSPoint(
-                    x: bounds.width * blob.center.x + bounds.width * dx,
-                    y: bounds.height * blob.center.y + bounds.height * dy)))
-            }
-            let drift = CAKeyframeAnimation(keyPath: "position")
-            drift.values = positions
-            drift.duration = blob.period
-            drift.repeatCount = .infinity
-            drift.calculationMode = .linear
-            layer.add(drift, forKey: "skinDrift")
+            let blobLayer = blobLayers[index]
+            let from = point(for: blob.center, in: bounds)
+            let to = point(for: blob.toCenter, in: bounds)
 
-            // 透明度呼吸
+            let drift = CABasicAnimation(keyPath: "position")
+            drift.fromValue = NSValue(point: from)
+            drift.toValue = NSValue(point: to)
+            drift.duration = blob.period
+            drift.autoreverses = true
+            drift.repeatCount = .infinity
+            drift.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            drift.beginTime = now - blob.phase
+            blobLayer.add(drift, forKey: "skinDrift")
+
+            let scale = CABasicAnimation(keyPath: "transform.scale")
+            scale.fromValue = 1.0
+            scale.toValue = blob.toScale
+            scale.duration = blob.period
+            scale.autoreverses = true
+            scale.repeatCount = .infinity
+            scale.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            scale.beginTime = now - blob.phase
+            blobLayer.add(scale, forKey: "skinScale")
+
             let breathe = CABasicAnimation(keyPath: "opacity")
             breathe.fromValue = blob.opacityRange.lowerBound
             breathe.toValue = blob.opacityRange.upperBound
-            breathe.duration = blob.period / 2
+            breathe.duration = blob.period
             breathe.autoreverses = true
             breathe.repeatCount = .infinity
-            layer.add(breathe, forKey: "skinBreathe")
+            breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            breathe.beginTime = now - blob.phase
+            blobLayer.add(breathe, forKey: "skinBreathe")
 
-            // 摇摆旋转（丝带）
             if blob.rotationAmplitude != 0 {
                 let rock = CABasicAnimation(keyPath: "transform.rotation.z")
                 rock.fromValue = -blob.rotationAmplitude
                 rock.toValue = blob.rotationAmplitude
-                rock.duration = blob.period
+                rock.duration = blob.period * 1.4
                 rock.autoreverses = true
                 rock.repeatCount = .infinity
-                layer.add(rock, forKey: "skinRock")
+                rock.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                rock.beginTime = now - blob.phase
+                blobLayer.add(rock, forKey: "skinRock")
             }
         }
     }
 
-    /// 流星位置动画需视图尺寸：layout 后补挂真实轨迹。
-    private func remountMeteorSweepIfNeeded() {
-        guard !reduceMotion,
-              let meteor = decorationLayers.first(where: { $0.name == "meteor" }),
-              case .meteor(_, let period) = skin.backdropSpec.decoration else { return }
-        let bounds = self.bounds
-        guard bounds.width > 0 else { return }
-        let sweep = CAKeyframeAnimation(keyPath: "position")
-        sweep.values = [
-            NSValue(point: meteorPosition(progress: 0, in: bounds)),
-            NSValue(point: meteorPosition(progress: 1, in: bounds)),
-            NSValue(point: meteorPosition(progress: 1, in: bounds)),
-        ]
-        sweep.keyTimes = [0, 0.18, 1]
-        sweep.duration = period
-        sweep.repeatCount = .infinity
-        sweep.calculationMode = .linear
-        meteor.add(sweep, forKey: "meteorSweep")
+    /// 彩环动画（官方 colorflow-spectrum/ribbon）：旋转关键帧 morph +
+    /// 横纵缩放形变关键帧，ease-in-out。
+    private func attachRingAnimations(spec: SkinBackdropSpec) {
+        let now = CACurrentMediaTime()
+        for (index, ring) in spec.rings.enumerated() where index < ringConics.count {
+            let conic = ringConics[index]
+            let keyTimes = ring.rotationDegrees.indices.map {
+                NSNumber(value: Double($0) / Double(max(1, ring.rotationDegrees.count - 1)))
+            }
+            // 逐段 ease-in-out（官方 morph 缓动；CAKeyframeAnimation 无全局 easeIn 模式）
+            let easings = (0..<max(1, ring.rotationDegrees.count - 1)).map { _ in
+                CAMediaTimingFunction(name: .easeInEaseOut)
+            }
+
+            let rotate = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+            rotate.values = ring.rotationDegrees.map { CGFloat($0) * .pi / 180 }
+            rotate.keyTimes = keyTimes
+            rotate.duration = ring.period
+            rotate.repeatCount = .infinity
+            rotate.calculationMode = .linear
+            rotate.timingFunctions = easings
+            rotate.beginTime = now - ring.phase
+            conic.add(rotate, forKey: "ringRotate")
+
+            let scaleX = CAKeyframeAnimation(keyPath: "transform.scale.x")
+            scaleX.values = ring.scaleX
+            scaleX.keyTimes = keyTimes
+            scaleX.duration = ring.period
+            scaleX.repeatCount = .infinity
+            scaleX.calculationMode = .linear
+            scaleX.timingFunctions = easings
+            scaleX.beginTime = now - ring.phase
+            conic.add(scaleX, forKey: "ringScaleX")
+
+            let scaleY = CAKeyframeAnimation(keyPath: "transform.scale.y")
+            scaleY.values = ring.scaleY
+            scaleY.keyTimes = keyTimes
+            scaleY.duration = ring.period
+            scaleY.repeatCount = .infinity
+            scaleY.calculationMode = .linear
+            scaleY.timingFunctions = easings
+            scaleY.beginTime = now - ring.phase
+            conic.add(scaleY, forKey: "ringScaleY")
+        }
     }
 
-    /// 幻彩流光调色板轮换：淡入淡出换套（浮引 paletteTimer 同款语义）。
+    /// 流星群动画：一个循环内只在飞行窗口划过（opacity + 位置 + 生长三重键帧）。
+    private func attachMeteorAnimations() {
+        guard case .meteors(let streaks) = skin.backdropSpec.decoration else { return }
+        let bounds = self.bounds
+        guard bounds.width > 0 else { return }
+        let now = CACurrentMediaTime()
+        for (index, streak) in streaks.enumerated() {
+            guard let meteor = decorationLayers.first(where: { $0.name == "meteor-\(index)" }) else { continue }
+            let fs = streak.flightStart, fe = streak.flightEnd
+            let peak = fs + (fe - fs) * 0.35
+
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [0.0, 0.0, 0.72, 0.6, 0.0, 0.0]
+            fade.keyTimes = [0, NSNumber(value: fs), NSNumber(value: peak),
+                             NSNumber(value: (fs + fe) / 2), NSNumber(value: fe), 1]
+            fade.duration = streak.cycle
+            fade.repeatCount = .infinity
+            fade.beginTime = now - streak.delay
+            meteor.add(fade, forKey: "meteorFade")
+
+            let sweep = CAKeyframeAnimation(keyPath: "position")
+            sweep.values = [
+                NSValue(point: meteorPosition(for: streak, progress: 0, in: bounds)),
+                NSValue(point: meteorPosition(for: streak, progress: 0, in: bounds)),
+                NSValue(point: meteorPosition(for: streak, progress: 1, in: bounds)),
+                NSValue(point: meteorPosition(for: streak, progress: 1, in: bounds)),
+            ]
+            sweep.keyTimes = [0, NSNumber(value: fs), NSNumber(value: fe), 1]
+            sweep.duration = streak.cycle
+            sweep.repeatCount = .infinity
+            sweep.calculationMode = .linear
+            sweep.beginTime = now - streak.delay
+            meteor.add(sweep, forKey: "meteorSweep")
+
+            let grow = CAKeyframeAnimation(keyPath: "transform.scale.x")
+            grow.values = [0.28, 0.28, 1.0, 0.44, 0.28]
+            grow.keyTimes = [0, NSNumber(value: fs), NSNumber(value: peak),
+                             NSNumber(value: fe), 1]
+            grow.duration = streak.cycle
+            grow.repeatCount = .infinity
+            grow.beginTime = now - streak.delay
+            meteor.add(grow, forKey: "meteorGrow")
+
+            let twinkle = CAKeyframeAnimation(keyPath: "transform.scale.y")
+            twinkle.values = [1.0]
+            twinkle.duration = streak.cycle
+            twinkle.repeatCount = .infinity
+            meteor.add(twinkle, forKey: "meteorKeepY")
+        }
+    }
+
+    /// 星尘动画：透明度呼吸（官方 .18→.72）+ 微漂移，per-star 时长错相。
+    private func attachStarAnimations() {
+        guard case .stars(let field) = skin.backdropSpec.decoration else { return }
+        let bounds = self.bounds
+        let now = CACurrentMediaTime()
+        for layer in decorationLayers where (layer.name ?? "").hasPrefix("star-") {
+            let index = Int(layer.name!.dropFirst("star-".count)) ?? 0
+            let duration = field.durationRange.lowerBound
+                + Double(index % 5) * (field.durationRange.upperBound - field.durationRange.lowerBound) / 5
+
+            let twinkle = CABasicAnimation(keyPath: "opacity")
+            twinkle.fromValue = 0.18
+            twinkle.toValue = 0.72
+            twinkle.duration = duration
+            twinkle.autoreverses = true
+            twinkle.repeatCount = .infinity
+            twinkle.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            twinkle.beginTime = now - Double(index % 7) * 1.1   // 官方错相 delay 0-6.1s
+            layer.add(twinkle, forKey: "starTwinkle")
+
+            if let anchor = layer.value(forKey: "skinAnchor") as? NSValue {
+                let p = anchor.pointValue
+                let base = CGPoint(x: bounds.width * CGFloat(p.x), y: bounds.height * CGFloat(p.y))
+                let drift = CABasicAnimation(keyPath: "position")
+                drift.fromValue = NSValue(point: base)
+                drift.toValue = NSValue(point: CGPoint(
+                    x: base.x + bounds.width * field.drift.x,
+                    y: base.y + bounds.height * field.drift.y))
+                drift.duration = duration * 1.4
+                drift.autoreverses = true
+                drift.repeatCount = .infinity
+                drift.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                drift.beginTime = now - Double(index % 7) * 1.1
+                layer.add(drift, forKey: "starDrift")
+            }
+        }
+    }
+
+    /// 幻彩流光调色板轮换：淡入淡出换套（浮引 prismatic.palette 语义）。
     private func schedulePaletteRotation(spec: SkinBackdropSpec) {
         guard let palettes = spec.rotatingPalettes, palettes.count > 1, !reduceMotion else { return }
         paletteTimer = Timer.scheduledTimer(withTimeInterval: FlowLightMotion.paletteRotationInterval,
@@ -341,9 +540,13 @@ public final class FlowingGlassView: NSView {
         let next = palettes[paletteIndex]
         CATransaction.begin()
         CATransaction.setAnimationDuration(1.2)
-        for (index, layer) in blobLayers.enumerated() {
-            guard !next.isEmpty else { break }
-            layer.colors = [next[index % next.count].cgColor, NSColor.clear.cgColor]
+        for (index, blobLayer) in blobLayers.enumerated() {
+            let color = next[index % max(1, next.count)]
+            if blobLayer.locations?.count == 3 {
+                blobLayer.colors = [color.cgColor, color.cgColor, NSColor.clear.cgColor]
+            } else {
+                blobLayer.colors = [color.cgColor, NSColor.clear.cgColor]
+            }
         }
         CATransaction.commit()
     }
@@ -354,9 +557,9 @@ public final class FlowingGlassView: NSView {
         let visible = window?.occlusionState.contains(.visible) ?? false
         if visible && !reduceMotion {
             resumeAnimations()
-            let spec = skin.backdropSpec
-            schedulePaletteRotation(spec: spec)
-            remountMeteorSweepIfNeeded()
+            attachMeteorAnimations()
+            attachStarAnimations()
+            schedulePaletteRotation(spec: skin.backdropSpec)
         } else {
             pauseAnimations()
         }

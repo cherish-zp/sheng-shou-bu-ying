@@ -284,6 +284,7 @@ final class SkinThumbView: NSView {
         let spec = skin.backdropSpec
         let bounds = self.bounds
         guard bounds.width > 0 else { return }
+        let maxDim = max(bounds.width, bounds.height)
 
         let base = CAGradientLayer()
         base.type = .axial
@@ -293,19 +294,56 @@ final class SkinThumbView: NSView {
         base.frame = bounds
         layer?.addSublayer(base)
 
-        let maxDim = max(bounds.width, bounds.height)
+        // blob 静态成像（起点摆位）
         for blob in spec.blobs {
             let blobLayer = CAGradientLayer()
             blobLayer.type = .radial
-            blobLayer.colors = [blob.color.cgColor, NSColor.clear.cgColor]
+            if let mid = blob.midColor {
+                blobLayer.colors = [blob.innerColor.cgColor, mid.cgColor, NSColor.clear.cgColor]
+                blobLayer.locations = [0, NSNumber(value: Double(blob.midLocation)), 1]
+            } else {
+                blobLayer.colors = [blob.innerColor.cgColor, NSColor.clear.cgColor]
+            }
             blobLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
             blobLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
             let d = blob.radius * 2 * maxDim
-            blobLayer.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+            blobLayer.bounds = CGRect(x: 0, y: 0, width: d, height: d * blob.squash)
             blobLayer.position = CGPoint(x: bounds.width * blob.center.x,
                                          y: bounds.height * blob.center.y)
             blobLayer.opacity = Float(blob.opacityRange.upperBound)
             layer?.addSublayer(blobLayer)
+        }
+
+        // conic 彩环静态成像
+        for ring in spec.rings {
+            let diameter = ring.outerRadius * 2 * maxDim
+            let container = CALayer()
+            container.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+            container.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            container.opacity = Float(ring.alpha)
+
+            let mask = CAGradientLayer()
+            mask.type = .radial
+            let innerStop = ring.innerRadius / ring.outerRadius
+            mask.colors = [NSColor.clear.cgColor, NSColor.black.cgColor,
+                           NSColor.black.cgColor, NSColor.clear.cgColor]
+            mask.locations = [NSNumber(value: Double(max(0, innerStop - 0.06))),
+                              NSNumber(value: Double(min(1, innerStop + 0.02))), 0.93, 1.0]
+            mask.startPoint = CGPoint(x: 0.5, y: 0.5)
+            mask.endPoint = CGPoint(x: 1.0, y: 0.5)
+            mask.frame = container.bounds
+            container.mask = mask
+
+            let conic = CAGradientLayer()
+            conic.type = .conic
+            conic.colors = ring.conicColors.map(\.cgColor)
+            conic.startPoint = CGPoint(x: 0.5, y: 0.5)
+            conic.endPoint = CGPoint(x: 0.5, y: 0.0)
+            conic.frame = container.bounds
+            conic.setAffineTransform(CGAffineTransform(
+                rotationAngle: ring.rotationDegrees.first! * .pi / 180 * -1))
+            container.addSublayer(conic)
+            layer?.addSublayer(container)
         }
 
         // 装饰层静态示意
@@ -330,26 +368,35 @@ final class SkinThumbView: NSView {
             grid.path = path
             grid.frame = bounds
             layer?.addSublayer(grid)
-        case .stars(let count, let color):
-            for index in 0..<count {
+        case .stars(let field):
+            for index in 0..<field.count {
                 let dot = CALayer()
                 let golden = CGFloat(index) * 0.6180339887
                 let x = (golden + 0.13 * CGFloat(index % 5)).truncatingRemainder(dividingBy: 1)
                 let y = ((golden * 1.37) + 0.29 * CGFloat(index % 3)).truncatingRemainder(dividingBy: 1)
-                dot.backgroundColor = color.cgColor
+                dot.backgroundColor = field.color.cgColor
+                dot.shadowColor = field.glowColor.cgColor
+                dot.shadowRadius = 4
+                dot.shadowOpacity = 0.8
                 dot.cornerRadius = 1
                 dot.frame = CGRect(x: bounds.width * x - 1, y: bounds.height * y - 1, width: 2, height: 2)
                 layer?.addSublayer(dot)
             }
-        case .meteor(let color, _):
+        case .meteors(let streaks):
+            guard let first = streaks.first else { break }
             let streak = CAGradientLayer()
             streak.type = .axial
-            streak.colors = [NSColor.clear.cgColor, color.cgColor, NSColor.clear.cgColor]
-            streak.startPoint = CGPoint(x: 0, y: 0)
-            streak.endPoint = CGPoint(x: 1, y: 0)
-            streak.bounds = CGRect(x: 0, y: 0, width: bounds.width * 0.35, height: 1.4)
-            streak.position = CGPoint(x: bounds.width * 0.55, y: bounds.height * 0.62)
-            streak.setAffineTransform(CGAffineTransform(rotationAngle: -0.55))
+            streak.colors = [
+                NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.85).cgColor,
+                NSColor(srgbRed: 0.878, green: 0.922, blue: 1.0, alpha: 0.36).cgColor,
+                NSColor.clear.cgColor,
+            ]
+            streak.startPoint = CGPoint(x: 0, y: 0.5)
+            streak.endPoint = CGPoint(x: 1, y: 0.5)
+            streak.bounds = CGRect(x: 0, y: 0, width: first.length * bounds.width, height: 1.6)
+            streak.position = CGPoint(x: bounds.width * first.startX, y: bounds.height * first.startY)
+            streak.setAffineTransform(CGAffineTransform(
+                rotationAngle: CGFloat(first.angleDegrees) * .pi / 180 * -1))
             layer?.addSublayer(streak)
         case .none:
             break

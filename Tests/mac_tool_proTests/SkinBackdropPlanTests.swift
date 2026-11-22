@@ -55,6 +55,45 @@ final class SkinBackdropPlanTests: XCTestCase {
         }
     }
 
+    /// 幻彩流光 1:1（官网 colorflow 提取）：双 conic 彩环，光谱环官方七色闭环 +
+    /// 旋转形变关键帧（-22°→12°→46°）。
+    func test_prismaticFlow_conicRings_officialMorph() {
+        let rings = SkinThemeID.prismaticFlow.backdropSpec.rings
+        XCTAssertEqual(rings.count, 2, "光谱环 + 丝带环")
+        let spectrum = rings[0]
+        XCTAssertEqual(spectrum.conicColors.count, 8, "官方七色闭环（首=尾）")
+        XCTAssertEqual(spectrum.conicColors.first, spectrum.conicColors.last, "conic 必须首尾相接")
+        XCTAssertEqual(spectrum.rotationDegrees, [-22, 12, 46], "官方旋转 morph 关键帧")
+        XCTAssertEqual(spectrum.scaleY, [0.88, 1.03, 0.86], "官方纵向形变")
+        XCTAssertLessThan(rings[0].innerRadius, rings[0].outerRadius, "环带内径必须小于外径")
+    }
+
+    /// 流星 1:1（官网 hero-meteor-flight）：6 条错峰流星（负相位），
+    /// 飞行窗口在整循环内、方向 -22°。
+    func test_meteor_sixStreaksOfficialDistribution() {
+        guard case .meteors(let streaks) = SkinThemeID.meteor.backdropSpec.decoration else {
+            return XCTFail("流星皮肤必须有流星装饰")
+        }
+        XCTAssertEqual(streaks.count, 6)
+        for streak in streaks {
+            XCTAssertEqual(streak.angleDegrees, -22, "官方飞行角度")
+            XCTAssertLessThan(streak.flightStart, streak.flightEnd, "飞行窗口必须有序")
+            XCTAssertLessThanOrEqual(streak.delay, streak.cycle, "负相位不得超过周期")
+        }
+        // 错峰：时长不完全相同（官方 8.7-14.3s）
+        XCTAssertGreaterThan(Set(streaks.map(\.cycle)).count, 1)
+    }
+
+    /// 星尘 1:1（官网 hero-stardust-drift）：闪烁范围 .18→.72、带辉光、错相时长。
+    func test_stardust_twinkleField() {
+        guard case .stars(let field) = SkinThemeID.stardust.backdropSpec.decoration else {
+            return XCTFail("星尘皮肤必须有星点装饰")
+        }
+        XCTAssertGreaterThanOrEqual(field.count, 12)
+        XCTAssertGreaterThan(field.glowColor.alphaComponent, 0.1, "星点必须带辉光（紫晕）")
+        XCTAssertEqual(field.durationRange.lowerBound, 8, "官方单星周期下限 8s")
+    }
+
     // MARK: - 选择与随机（浮引语义：枚举含 random + 随机池）
 
     func test_resolve_fixedSelection() {
