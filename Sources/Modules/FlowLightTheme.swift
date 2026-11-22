@@ -1,6 +1,26 @@
 import AppKit
 import QuartzCore
 
+/// 皮肤引擎诊断：切画面类问题定位（生命周期事件落 diag.log）。
+enum SkinDiag {
+    static func write(_ line: String) {
+        let fm = FileManager.default
+        guard let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        let dir = base.appendingPathComponent("圣手捕影", isDirectory: true)
+        let path = dir.appendingPathComponent("diag.log").path
+        let formatter = ISO8601DateFormatter()
+        let stamped = "[\(formatter.string(from: Date()))] SkinDiag: \(line)\n"
+        if let handle = FileHandle(forWritingAtPath: path) {
+            handle.seekToEndOfFile()
+            handle.write(stamped.data(using: .utf8)!)
+            handle.closeFile()
+        } else {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? stamped.write(toFile: path, atomically: true, encoding: .utf8)
+        }
+    }
+}
+
 /// 皮肤背景引擎（1:1 对标浮引官网 fg.vkr.me 动效语言）：
 /// 底渐变 + 径向 blob（ease-in-out 往返漂移/缩放，负相位起始）+
 /// conic 彩环（径向羽化遮罩成环，旋转+形变 morph）+
@@ -62,12 +82,28 @@ public final class FlowingGlassView: NSView {
         self.skin = skin
         self.reduceMotion = reduceMotion
         super.init(frame: .zero)
+        SkinDiag.write("init glass=\(ObjectIdentifier(self).hashValue) skin=\(skin.rawValue)")
         wantsLayer = true
         layer = container
         container.addSublayer(baseGradient)
         rebuild()
         installObservers()
         Self.registerLiveGlass(self)
+        installHeartbeat()
+    }
+
+    /// 可见性校正器：occlusion 通知可能缺失/误报——每 2s 校正一次暂停态
+    /// （仅 paused 且实际在屏时唤醒，正常态零动作；诊断日志保留便于回归）。
+    private var heartbeatTimer: Timer?
+    private func installHeartbeat() {
+        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let onScreen = self.window?.isVisible ?? false
+            if self.container.speed == 0, onScreen, !self.reduceMotion {
+                SkinDiag.write("corrector glass=\(ObjectIdentifier(self).hashValue) resuming (occlusion missed)")
+                self.syncPauseState()
+            }
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -75,6 +111,7 @@ public final class FlowingGlassView: NSView {
     }
 
     deinit {
+        heartbeatTimer?.invalidate()
         if let observer = occlusionObserver {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -93,13 +130,25 @@ public final class FlowingGlassView: NSView {
         NotificationCenter.default.addObserver(
             self, selector: #selector(skinDidChange(_:)),
             name: SkinStore.skinDidChange, object: nil)
-        // 面板不可见即停动画（浮引 viewDidHide 同款语义）
+        // 面板不可见即停动画（浮引 viewDidHide 同款语义）。
+        // 判定一律用 window.isVisible（我们自己的 orderOut 语义）——
+        // macOS 26 实测对 nonactivatingPanel 的 occlusionState.visible 误报
+        // false（面板在屏却判不可见），信它 = 面板动画 1-2s 冻死（星尘实证）。
+        // 三路触发：遮挡变化 + 成为 key（呼出必发）+ 即将离屏。
         occlusionObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didChangeOcclusionStateNotification, object: nil,
             queue: .main) { [weak self] notification in
             guard let window = notification.object as? NSWindow, window === self?.window else { return }
             self?.syncPauseState()
         }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(windowBecameKey(_:)),
+            name: NSWindow.didBecomeKeyNotification, object: nil)
+    }
+
+    @objc private func windowBecameKey(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === window else { return }
+        syncPauseState()
     }
 
     @objc private func skinDidChange(_ notification: Notification) {
@@ -110,6 +159,7 @@ public final class FlowingGlassView: NSView {
 
     /// 切换皮肤：重建全部子层（幂等，≤40 层重建成本可忽略）。
     public func apply(skin: SkinThemeID) {
+        SkinDiag.write("apply glass=\(ObjectIdentifier(self).hashValue) \(self.skin.rawValue) -> \(skin.rawValue)")
         self.skin = skin
         rebuild()
     }
@@ -129,6 +179,7 @@ public final class FlowingGlassView: NSView {
         // 轨迹动画的绝对坐标依赖 bounds：创建时视图常为零尺寸，
         // 尺寸就绪/变化后必须重挂（否则光斑钉在原点=呆板根因之一）
         if bounds.width > 0, bounds.size != attachedBounds, !reduceMotion {
+            SkinDiag.write("layout-reattach glass=\(ObjectIdentifier(self).hashValue) skin=\(skin.rawValue) bounds=\(bounds.size) prev=\(attachedBounds)")
             attachedBounds = bounds.size
             attachBlobAnimations(spec: skin.backdropSpec)
             attachRingAnimations(spec: skin.backdropSpec)
@@ -776,7 +827,7 @@ public final class FlowingGlassView: NSView {
     // MARK: - 暂停/恢复（浮引 layer.speed 同款技巧）
 
     private func syncPauseState() {
-        let visible = window?.occlusionState.contains(.visible) ?? false
+        let visible = window?.isVisible ?? false   // 不信 occlusion（26 误报，见上）
         if visible && !reduceMotion {
             resumeAnimations()
             // 去抖：动画已在位则不重挂（反复重挂会重置相位=抖动/呆板感）
@@ -800,6 +851,7 @@ public final class FlowingGlassView: NSView {
     }
 
     private func pauseAnimations() {
+        SkinDiag.write("pause glass=\(ObjectIdentifier(self).hashValue) skin=\(skin.rawValue)")
         let pausedTime = container.convertTime(CACurrentMediaTime(), from: nil)
         container.speed = 0
         container.timeOffset = pausedTime
@@ -809,6 +861,7 @@ public final class FlowingGlassView: NSView {
 
     private func resumeAnimations() {
         guard container.speed == 0 else { return }
+        SkinDiag.write("resume glass=\(ObjectIdentifier(self).hashValue) skin=\(skin.rawValue)")
         let pausedTime = container.timeOffset
         container.speed = 1
         container.timeOffset = 0

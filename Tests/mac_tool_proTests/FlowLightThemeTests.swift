@@ -351,3 +351,32 @@ extension FlowLightThemeTests {
                        "节流窗口内的重复涌动不得重复计数/重置衰减")
     }
 }
+
+// MARK: - 可见性判定（真机实证：macOS 26 对 nonactivatingPanel 的
+// occlusionState.visible 误报 false——面板在屏却判定不可见，动画 1-2s 冻死）
+
+extension FlowLightThemeTests {
+
+    /// 暂停判定必须基于 window.isVisible（我们自己的 orderOut 语义），
+    /// 不得信任 occlusionState（macOS 26 对悬浮面板误判）。
+    func test_pauseGate_usesIsVisible_notOcclusionState() {
+        let glass = FlowingGlassView(skin: .calm)
+        glass.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView?.addSubview(glass)
+        window.orderFrontRegardless()
+        glass.syncPauseStateForTesting()
+        XCTAssertEqual(glass.containerSpeedForTesting, 1.0,
+                       "窗口在屏（isVisible=true）时动画必须运行——即使 occlusion 误报")
+
+        window.orderOut(nil)
+        glass.syncPauseStateForTesting()
+        XCTAssertEqual(glass.containerSpeedForTesting, 0.0, "窗口离屏后暂停")
+
+        window.orderFrontRegardless()
+        glass.syncPauseStateForTesting()
+        XCTAssertEqual(glass.containerSpeedForTesting, 1.0, "重新在屏后必须恢复")
+        window.orderOut(nil)
+    }
+}
