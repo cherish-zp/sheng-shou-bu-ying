@@ -32,6 +32,10 @@ public final class FlowingGlassView: NSView {
     private var ringContainers: [CALayer] = []
     private var ringConics: [CAGradientLayer] = []
     private var decorationLayers: [CALayer] = []
+    /// field 渐隐遮罩容器（官方 colorflow-field：环+光斑整体边缘消融）
+    private var fieldContainer: CALayer?
+    /// 上下暗角层（官方 art:after）
+    private var vignetteLayer: CAGradientLayer?
     private var paletteTimer: Timer?
     private var paletteIndex = 0
     private var occlusionObserver: NSObjectProtocol?
@@ -108,7 +112,10 @@ public final class FlowingGlassView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         (blobLayers + ringContainers + decorationLayers).forEach { $0.removeFromSuperlayer() }
+        fieldContainer?.removeFromSuperlayer()
+        vignetteLayer?.removeFromSuperlayer()
         blobLayers = []; ringContainers = []; ringConics = []; decorationLayers = []
+        fieldContainer = nil; vignetteLayer = nil
         paletteTimer?.invalidate()
         paletteTimer = nil
         paletteIndex = 0
@@ -118,6 +125,24 @@ public final class FlowingGlassView: NSView {
         baseGradient.colors = spec.baseColors.map(\.cgColor)
         baseGradient.startPoint = CGPoint(x: 0, y: 0)
         baseGradient.endPoint = CGPoint(x: 1, y: 1)
+
+        // field 渐隐遮罩容器（官方 colorflow-field）：环+inField 光斑归入，边缘消融
+        if let field = spec.fieldMask {
+            let fieldLayer = CALayer()
+            let mask = CAGradientLayer()
+            mask.type = .radial
+            mask.colors = [NSColor.black.cgColor, NSColor.black.cgColor, NSColor.clear.cgColor]
+            mask.locations = [0, NSNumber(value: Double(field.inner + field.fade * 0.4)),
+                              NSNumber(value: Double(field.inner + field.fade))]
+            mask.startPoint = CGPoint(x: 0.5, y: 0.5)
+            mask.endPoint = CGPoint(x: 1.0, y: 0.5)
+            fieldLayer.mask = mask
+            fieldLayer.name = "field"
+            container.addSublayer(fieldLayer)
+            fieldContainer = fieldLayer
+        } else {
+            fieldContainer = nil
+        }
 
         for (index, blob) in spec.blobs.enumerated() {
             let blobLayer = CAGradientLayer()
@@ -131,26 +156,26 @@ public final class FlowingGlassView: NSView {
             blobLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
             blobLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
             blobLayer.name = "blob-\(index)"
-            container.addSublayer(blobLayer)
+            (blob.inField ? fieldContainer ?? container : container).addSublayer(blobLayer)
             blobLayers.append(blobLayer)
         }
 
         for (index, ring) in spec.rings.enumerated() {
-            // 结构：环容器（挂径向羽化遮罩）→ conic 子层（旋转形变在子层，遮罩不动）
+            // 结构：环容器（径向羽化遮罩随动）→ conic 子层。
+            // 官方形变作用在整环元素：旋转/形变/平移动画挂在容器上，环形状随缩放呼吸
+            let ringHost = fieldContainer ?? container
             let ringContainer = CALayer()
             ringContainer.name = "ring-\(index)"
             ringContainer.opacity = Float(ring.alpha)
+            if ring.blendScreen {
+                ringContainer.compositingFilter = "screenBlendMode"   // 官方 mix-blend-mode: screen
+            }
 
             let mask = CAGradientLayer()
             mask.type = .radial
-            let innerStop = ring.innerRadius / ring.outerRadius
             mask.colors = [NSColor.clear.cgColor, NSColor.black.cgColor,
                            NSColor.black.cgColor, NSColor.clear.cgColor]
-            mask.locations = [
-                NSNumber(value: Double(max(0, innerStop - 0.06))),
-                NSNumber(value: Double(min(1, innerStop + 0.02))),
-                0.93, 1.0,
-            ]
+            mask.locations = ring.maskStops.map { NSNumber(value: Double($0)) }
             mask.startPoint = CGPoint(x: 0.5, y: 0.5)
             mask.endPoint = CGPoint(x: 1.0, y: 0.5)
             ringContainer.mask = mask
@@ -159,15 +184,30 @@ public final class FlowingGlassView: NSView {
             conic.type = .conic
             conic.colors = ring.conicColors.map(\.cgColor)
             conic.startPoint = CGPoint(x: 0.5, y: 0.5)   // conic 以 startPoint 为圆心
-            conic.endPoint = CGPoint(x: 0.5, y: 0.0)     // 起始角向上；旋转由动画承担
+            conic.endPoint = CGPoint(x: 0.5, y: 0.0)     // 起始角向上
             conic.name = "ring-\(index)-conic"
             ringContainer.addSublayer(conic)
-            container.addSublayer(ringContainer)
+            ringHost.addSublayer(ringContainer)
             ringContainers.append(ringContainer)
             ringConics.append(conic)
         }
 
         installDecoration(spec.decoration)
+
+        // 上下暗角（官方 art:after：顶部/底部压暗，层次感与文字可读性）
+        if let vignetteColors = spec.vignette {
+            let vignette = CAGradientLayer()
+            vignette.type = .axial
+            vignette.colors = vignetteColors.map(\.cgColor)
+            vignette.locations = [0, 0.24, 0.48, 0.64, 1]
+            vignette.startPoint = CGPoint(x: 0.5, y: 1)   // 顶部起
+            vignette.endPoint = CGPoint(x: 0.5, y: 0)
+            vignette.name = "vignette"
+            container.addSublayer(vignette)
+            vignetteLayer = vignette
+        } else {
+            vignetteLayer = nil
+        }
 
         if !reduceMotion {
             attachBlobAnimations(spec: spec)
@@ -247,6 +287,9 @@ public final class FlowingGlassView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         baseGradient.frame = bounds
+        fieldContainer?.frame = bounds
+        (fieldContainer?.mask as? CAGradientLayer)?.frame = bounds
+        vignetteLayer?.frame = bounds
 
         let spec = skin.backdropSpec
         let maxDim = max(bounds.width, bounds.height)
@@ -358,7 +401,7 @@ public final class FlowingGlassView: NSView {
             blobLayer.add(drift, forKey: "skinDrift")
 
             let scale = CABasicAnimation(keyPath: "transform.scale")
-            scale.fromValue = 1.0
+            scale.fromValue = blob.fromScale
             scale.toValue = blob.toScale
             scale.duration = blob.period
             scale.autoreverses = true
@@ -367,15 +410,18 @@ public final class FlowingGlassView: NSView {
             scale.beginTime = now - blob.phase
             blobLayer.add(scale, forKey: "skinScale")
 
-            let breathe = CABasicAnimation(keyPath: "opacity")
-            breathe.fromValue = blob.opacityRange.lowerBound
-            breathe.toValue = blob.opacityRange.upperBound
-            breathe.duration = blob.period
-            breathe.autoreverses = true
-            breathe.repeatCount = .infinity
-            breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            breathe.beginTime = now - blob.phase
-            blobLayer.add(breathe, forKey: "skinBreathe")
+            // 官方 cyan/coral 透明度恒定：上下相等不挂呼吸动画
+            if blob.opacityRange.lowerBound != blob.opacityRange.upperBound {
+                let breathe = CABasicAnimation(keyPath: "opacity")
+                breathe.fromValue = blob.opacityRange.lowerBound
+                breathe.toValue = blob.opacityRange.upperBound
+                breathe.duration = blob.period
+                breathe.autoreverses = true
+                breathe.repeatCount = .infinity
+                breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                breathe.beginTime = now - blob.phase
+                blobLayer.add(breathe, forKey: "skinBreathe")
+            }
 
             if blob.rotationAmplitude != 0 {
                 let rock = CABasicAnimation(keyPath: "transform.rotation.z")
@@ -391,12 +437,13 @@ public final class FlowingGlassView: NSView {
         }
     }
 
-    /// 彩环动画（官方 colorflow-spectrum/ribbon）：旋转关键帧 morph +
-    /// 横纵缩放形变关键帧，ease-in-out。
+    /// 彩环动画（官方 colorflow-spectrum/ribbon 1:1）：旋转+形变+平移关键帧
+    /// 全部挂在**环容器**上（遮罩随动，环形状随缩放呼吸），alternate 往返。
     private func attachRingAnimations(spec: SkinBackdropSpec) {
+        let bounds = self.bounds
         let now = CACurrentMediaTime()
-        for (index, ring) in spec.rings.enumerated() where index < ringConics.count {
-            let conic = ringConics[index]
+        for (index, ring) in spec.rings.enumerated() where index < ringContainers.count {
+            let ringHost = ringContainers[index]
             let keyTimes = ring.rotationDegrees.indices.map {
                 NSNumber(value: Double($0) / Double(max(1, ring.rotationDegrees.count - 1)))
             }
@@ -409,31 +456,52 @@ public final class FlowingGlassView: NSView {
             rotate.values = ring.rotationDegrees.map { CGFloat($0) * .pi / 180 }
             rotate.keyTimes = keyTimes
             rotate.duration = ring.period
+            rotate.autoreverses = true                    // 官方 infinite alternate
             rotate.repeatCount = .infinity
             rotate.calculationMode = .linear
             rotate.timingFunctions = easings
             rotate.beginTime = now - ring.phase
-            conic.add(rotate, forKey: "ringRotate")
+            ringHost.add(rotate, forKey: "ringRotate")
 
             let scaleX = CAKeyframeAnimation(keyPath: "transform.scale.x")
             scaleX.values = ring.scaleX
             scaleX.keyTimes = keyTimes
             scaleX.duration = ring.period
+            scaleX.autoreverses = true
             scaleX.repeatCount = .infinity
             scaleX.calculationMode = .linear
             scaleX.timingFunctions = easings
             scaleX.beginTime = now - ring.phase
-            conic.add(scaleX, forKey: "ringScaleX")
+            ringHost.add(scaleX, forKey: "ringScaleX")
 
             let scaleY = CAKeyframeAnimation(keyPath: "transform.scale.y")
             scaleY.values = ring.scaleY
             scaleY.keyTimes = keyTimes
             scaleY.duration = ring.period
+            scaleY.autoreverses = true
             scaleY.repeatCount = .infinity
             scaleY.calculationMode = .linear
             scaleY.timingFunctions = easings
             scaleY.beginTime = now - ring.phase
-            conic.add(scaleY, forKey: "ringScaleY")
+            ringHost.add(scaleY, forKey: "ringScaleY")
+
+            // 平移关键帧（官方 translate3d(-2%,3%)→(1%,-2%)）
+            if ring.translations.contains(where: { $0 != .zero }) {
+                let center = CGPoint(x: bounds.midX, y: bounds.midY)
+                let drift = CAKeyframeAnimation(keyPath: "position")
+                drift.values = ring.translations.map {
+                    NSValue(point: CGPoint(x: center.x + bounds.width * $0.x,
+                                           y: center.y + bounds.height * $0.y))
+                }
+                drift.keyTimes = keyTimes
+                drift.duration = ring.period
+                drift.autoreverses = true
+                drift.repeatCount = .infinity
+                drift.calculationMode = .linear
+                drift.timingFunctions = easings
+                drift.beginTime = now - ring.phase
+                ringHost.add(drift, forKey: "ringDrift")
+            }
         }
     }
 

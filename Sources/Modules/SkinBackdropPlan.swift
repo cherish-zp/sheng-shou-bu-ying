@@ -19,22 +19,25 @@ public struct SkinBlob: Equatable {
     public let radius: CGFloat
     /// 纵向压扁（1=正圆；丝带/极光幕帘用）。
     public let squash: CGFloat
-    /// 缩放幅度：起点 1 → 终点 toScale（官方 scale .94→1.08 同款）。
+    /// 缩放幅度：起点 fromScale → 终点 toScale（官方 cyan .92→1.17 同款）。
+    public let fromScale: CGFloat
     public let toScale: CGFloat
     /// 单程时长（秒，往返为 2×）。
     public let period: Double
     /// 负起始相位（秒）：>0 表示动画「已在途中」（官方负 delay 同款）。
     public let phase: Double
-    /// 透明度呼吸区间。
+    /// 透明度区间（上下相等 = 恒定，不挂呼吸动画——官方 cyan/coral 同款）。
     public let opacityRange: ClosedRange<CGFloat>
     /// 摇摆旋转振幅（弧度，0 = 不转）。
     public let rotationAmplitude: CGFloat
+    /// 是否归入 field 渐隐遮罩容器（官方 colorflow-field：环+光斑整体边缘消融）。
+    public let inField: Bool
 
     public init(innerColor: NSColor, midColor: NSColor? = nil, midLocation: CGFloat = 0.33,
                 center: CGPoint, toCenter: CGPoint? = nil, radius: CGFloat, squash: CGFloat = 1,
-                toScale: CGFloat = 1.08, period: Double, phase: Double = 0,
-                opacityRange: ClosedRange<CGFloat> = 0.55...0.9,
-                rotationAmplitude: CGFloat = 0) {
+                fromScale: CGFloat = 1, toScale: CGFloat = 1.08, period: Double,
+                phase: Double = 0, opacityRange: ClosedRange<CGFloat> = 0.55...0.9,
+                rotationAmplitude: CGFloat = 0, inField: Bool = false) {
         self.innerColor = innerColor
         self.midColor = midColor
         self.midLocation = midLocation
@@ -42,44 +45,58 @@ public struct SkinBlob: Equatable {
         self.toCenter = toCenter ?? center
         self.radius = radius
         self.squash = squash
+        self.fromScale = fromScale
         self.toScale = toScale
         self.period = period
         self.phase = phase
         self.opacityRange = opacityRange
         self.rotationAmplitude = rotationAmplitude
+        self.inField = inField
     }
 }
 
-/// conic 彩环（幻彩流光的「光谱环/丝带环」——官方 colorflow-spectrum/ribbon 1:1）：
-/// conic 渐变经径向羽化遮罩成环，旋转 + 形变摇摆（关键帧 morph）。
+/// conic 彩环（幻彩流光「光谱环/丝带环」——官方 colorflow-spectrum/ribbon 1:1）：
+/// conic 渐变经径向羽化遮罩成环；旋转+形变+平移作用在整环容器上
+/// （遮罩随动，环形状随之呼吸——官方 border-radius 有机形变的等价实现）；
+/// ease-in-out **alternate 往返**（官方同款，非单向循环）。
 public struct SkinRing: Equatable {
     /// conic 渐变色（首尾相接）。
     public let conicColors: [NSColor]
     public let startAngleDegrees: CGFloat
-    /// 环带内/外半径（相对 max 边；羽化带各 5%）。
+    /// 环容器外半径（相对 max 边）。
     public let innerRadius: CGFloat
     public let outerRadius: CGFloat
     public let alpha: CGFloat
-    /// 旋转+形变关键帧（度数与横纵缩放，同长度，官方 -22°→12°→46° morph）。
+    /// 径向遮罩四段 stops（相对容器半径：透明起→黑→黑→透明止，官方精确值）。
+    public let maskStops: [CGFloat]
+    /// 旋转+形变+平移关键帧（同长度；官方 -22°→12°→46° morph + translate）。
     public let rotationDegrees: [CGFloat]
     public let scaleX: [CGFloat]
     public let scaleY: [CGFloat]
-    /// 整段 morph 时长（秒）。
+    public let translations: [CGPoint]
+    /// 丝带环官方 mix-blend-mode: screen（加色混合发亮）。
+    public let blendScreen: Bool
+    /// 整段 morph 单程时长（秒，alternate 往返）。
     public let period: Double
     public let phase: Double
 
     public init(conicColors: [NSColor], startAngleDegrees: CGFloat,
                 innerRadius: CGFloat, outerRadius: CGFloat, alpha: CGFloat,
+                maskStops: [CGFloat],
                 rotationDegrees: [CGFloat], scaleX: [CGFloat], scaleY: [CGFloat],
+                translations: [CGPoint]? = nil, blendScreen: Bool = false,
                 period: Double, phase: Double = 0) {
         self.conicColors = conicColors
         self.startAngleDegrees = startAngleDegrees
         self.innerRadius = innerRadius
         self.outerRadius = outerRadius
         self.alpha = alpha
+        self.maskStops = maskStops
         self.rotationDegrees = rotationDegrees
         self.scaleX = scaleX
         self.scaleY = scaleY
+        self.translations = translations ?? Array(repeating: .zero, count: rotationDegrees.count)
+        self.blendScreen = blendScreen
         self.period = period
         self.phase = phase
     }
@@ -146,6 +163,30 @@ public struct SkinBackdropSpec: Equatable {
     public let decoration: SkinDecoration
     /// 调色板轮换（幻彩流光：blob 颜色按套轮换淡入淡出——浮引 prismatic.palette）。
     public let rotatingPalettes: [[NSColor]]?
+    /// field 渐隐遮罩（官方 colorflow-field：黑 40%→53%→透明 72%，nil = 无）。
+    public let fieldMask: FieldMask?
+
+    public struct FieldMask: Equatable {
+        public let inner: CGFloat   // 黑区起点（相对半径）
+        public let fade: CGFloat    // 渐隐带宽
+        public init(inner: CGFloat, fade: CGFloat) {
+            self.inner = inner; self.fade = fade
+        }
+    }
+    /// 上下暗角（官方 art:after：顶部/底部压暗给内容让层次；自上而下色标）。
+    public let vignette: [NSColor]?
+
+    init(baseColors: [NSColor], blobs: [SkinBlob], rings: [SkinRing],
+         decoration: SkinDecoration, rotatingPalettes: [[NSColor]]? = nil,
+         fieldMask: FieldMask? = nil, vignette: [NSColor]? = nil) {
+        self.baseColors = baseColors
+        self.blobs = blobs
+        self.rings = rings
+        self.decoration = decoration
+        self.rotatingPalettes = rotatingPalettes
+        self.fieldMask = fieldMask
+        self.vignette = vignette
+    }
 }
 
 public extension SkinThemeID {
@@ -215,9 +256,12 @@ public extension SkinThemeID {
                     NSColor(srgbRed: 1.0, green: 0.843, blue: 0.502, alpha: 1),   // #ffd780
                     NSColor(srgbRed: 0.063, green: 0.886, blue: 1.0, alpha: 1),   // 闭环
                 ],
-                startAngleDegrees: 32, innerRadius: 0.16, outerRadius: 0.56, alpha: 0.85,
+                startAngleDegrees: 32, innerRadius: 0.16, outerRadius: 0.56, alpha: 0.96,
+                maskStops: [0.15, 0.35, 0.52, 0.71],   // 官方环带羽化
                 rotationDegrees: [-22, 12, 46], scaleX: [1.06, 0.95, 1.08],
-                scaleY: [0.88, 1.03, 0.86], period: 26)
+                scaleY: [0.88, 1.03, 0.86],
+                translations: [CGPoint(x: 0, y: 0), CGPoint(x: -0.02, y: 0.03), CGPoint(x: 0.01, y: -0.02)],
+                period: 16)                            // 官方 16s alternate
             let ribbon = SkinRing(
                 conicColors: [
                     NSColor(srgbRed: 0.039, green: 0.812, blue: 1.0, alpha: 1),   // #0acfff
@@ -228,34 +272,38 @@ public extension SkinThemeID {
                     NSColor(srgbRed: 1.0, green: 0.769, blue: 0.412, alpha: 1),   // #ffc469
                     NSColor(srgbRed: 0.039, green: 0.812, blue: 1.0, alpha: 1),   // 闭环
                 ],
-                startAngleDegrees: 194, innerRadius: 0.46, outerRadius: 0.62, alpha: 0.7,
+                startAngleDegrees: 194, innerRadius: 0.46, outerRadius: 0.62, alpha: 1,
+                maskStops: [0.49, 0.54, 0.59, 0.65],   // 官方细环带
                 rotationDegrees: [-30, 16], scaleX: [1.08, 0.94],
-                scaleY: [0.74, 0.92], period: 21, phase: 4)
+                scaleY: [0.74, 0.92],
+                translations: [CGPoint(x: 0, y: 0), CGPoint(x: 0.05, y: -0.03)],
+                blendScreen: true,                     // 官方 mix-blend-mode: screen
+                period: 12, phase: 4)                  // 官方 12s alternate
             return SkinBackdropSpec(
                 baseColors: [NSColor(srgbRed: 0.031, green: 0.028, blue: 0.086, alpha: 1),   // #080716
                              NSColor(srgbRed: 0.063, green: 0.043, blue: 0.157, alpha: 1)],  // #100b28
                 blobs: [
-                    // 环境光晕（官方 ambient 19s：#536aff/#b73be6 blur40）
+                    // 环境光晕（官方 ambient 19s alternate：scale .94→1.08 opacity .72→1）
                     SkinBlob(innerColor: NSColor(srgbRed: 0.325, green: 0.416, blue: 1.0, alpha: 0.32),
                              center: CGPoint(x: 0.28, y: 0.36), toCenter: CGPoint(x: 0.35, y: 0.45),
-                             radius: 0.58, toScale: 1.08, period: 19, phase: 5,
+                             radius: 0.58, fromScale: 0.94, toScale: 1.08, period: 19, phase: 5,
                              opacityRange: 0.72...1.0),
                     SkinBlob(innerColor: NSColor(srgbRed: 0.718, green: 0.231, blue: 0.902, alpha: 0.28),
                              center: CGPoint(x: 0.65, y: 0.36), toCenter: CGPoint(x: 0.58, y: 0.28),
-                             radius: 0.55, toScale: 1.1, period: 19, phase: 12,
+                             radius: 0.55, fromScale: 0.94, toScale: 1.08, period: 19, phase: 12,
                              opacityRange: 0.72...1.0),
-                    // 青色光斑（官方 colorflow-cyan 10s：#1ad8ff→#2762ff 33%）
+                    // 青色光斑（官方 colorflow-cyan 10s alternate：scale .92→1.17，opacity 恒 .9）
                     SkinBlob(innerColor: NSColor(srgbRed: 0.102, green: 0.847, blue: 1.0, alpha: 0.9),
                              midColor: NSColor(srgbRed: 0.153, green: 0.384, blue: 1.0, alpha: 0.68),
                              center: CGPoint(x: 0.22, y: 0.62), toCenter: CGPoint(x: 0.4, y: 0.4),
-                             radius: 0.42, toScale: 1.17, period: 10, phase: 2,
-                             opacityRange: 0.75...0.9),
-                    // 珊瑚光斑（官方 colorflow-coral 13s：#ff8528→#ff247e 31%）
+                             radius: 0.42, fromScale: 0.92, toScale: 1.17, period: 10, phase: 2,
+                             opacityRange: 0.9...0.9, inField: true),
+                    // 珊瑚光斑（官方 colorflow-coral 13s alternate：scale 1.1→.84，opacity 恒 .9）
                     SkinBlob(innerColor: NSColor(srgbRed: 1.0, green: 0.522, blue: 0.157, alpha: 0.9),
                              midColor: NSColor(srgbRed: 1.0, green: 0.141, blue: 0.494, alpha: 0.84),
                              center: CGPoint(x: 0.78, y: 0.24), toCenter: CGPoint(x: 0.5, y: 0.42),
-                             radius: 0.44, toScale: 0.84, period: 13, phase: 8,
-                             opacityRange: 0.75...0.9),
+                             radius: 0.44, fromScale: 1.1, toScale: 0.84, period: 13, phase: 8,
+                             opacityRange: 0.9...0.9, inField: true),
                 ],
                 rings: [spectrum, ribbon],
                 decoration: .meteors([
@@ -292,6 +340,15 @@ public extension SkinThemeID {
                     [NSColor(srgbRed: 0.9, green: 0.4, blue: 0.75, alpha: 0.85),
                      NSColor(srgbRed: 0.95, green: 0.55, blue: 0.55, alpha: 0.8),
                      NSColor(srgbRed: 0.75, green: 0.4, blue: 0.9, alpha: 0.75)],
+                ],
+                fieldMask: SkinBackdropSpec.FieldMask(inner: 0.40, fade: 0.32),   // 官方黑 40%→72% 渐隐
+                vignette: [
+                    // 官方 art:after 上下暗角（面板等比弱化：内容层仍透出层次）
+                    NSColor(srgbRed: 0.031, green: 0.028, blue: 0.086, alpha: 0.55),
+                    NSColor(srgbRed: 0.031, green: 0.028, blue: 0.086, alpha: 0.42),
+                    NSColor(srgbRed: 0.031, green: 0.028, blue: 0.086, alpha: 0.15),
+                    NSColor(srgbRed: 0.031, green: 0.028, blue: 0.086, alpha: 0.0),
+                    NSColor(srgbRed: 0.031, green: 0.028, blue: 0.086, alpha: 0.6),
                 ])
 
         case .gradient:

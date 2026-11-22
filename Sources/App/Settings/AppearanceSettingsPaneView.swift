@@ -314,21 +314,22 @@ final class SkinThumbView: NSView {
             layer?.addSublayer(blobLayer)
         }
 
-        // conic 彩环静态成像
+        // conic 彩环静态成像（官方 maskStops + screen 混合）
         for ring in spec.rings {
             let diameter = ring.outerRadius * 2 * maxDim
             let container = CALayer()
             container.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
             container.position = CGPoint(x: bounds.midX, y: bounds.midY)
             container.opacity = Float(ring.alpha)
+            if ring.blendScreen {
+                container.compositingFilter = "screenBlendMode"
+            }
 
             let mask = CAGradientLayer()
             mask.type = .radial
-            let innerStop = ring.innerRadius / ring.outerRadius
             mask.colors = [NSColor.clear.cgColor, NSColor.black.cgColor,
                            NSColor.black.cgColor, NSColor.clear.cgColor]
-            mask.locations = [NSNumber(value: Double(max(0, innerStop - 0.06))),
-                              NSNumber(value: Double(min(1, innerStop + 0.02))), 0.93, 1.0]
+            mask.locations = ring.maskStops.map { NSNumber(value: Double($0)) }
             mask.startPoint = CGPoint(x: 0.5, y: 0.5)
             mask.endPoint = CGPoint(x: 1.0, y: 0.5)
             mask.frame = container.bounds
@@ -344,6 +345,18 @@ final class SkinThumbView: NSView {
                 rotationAngle: ring.rotationDegrees.first! * .pi / 180 * -1))
             container.addSublayer(conic)
             layer?.addSublayer(container)
+        }
+
+        // 上下暗角静态成像
+        if let vignetteColors = spec.vignette {
+            let vignette = CAGradientLayer()
+            vignette.type = .axial
+            vignette.colors = vignetteColors.map(\.cgColor)
+            vignette.locations = [0, 0.24, 0.48, 0.64, 1]
+            vignette.startPoint = CGPoint(x: 0.5, y: 1)
+            vignette.endPoint = CGPoint(x: 0.5, y: 0)
+            vignette.frame = bounds
+            layer?.addSublayer(vignette)
         }
 
         // 装饰层静态示意
