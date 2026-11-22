@@ -21,7 +21,8 @@ final class FlowLightThemeTests: XCTestCase {
     // MARK: - 结构
 
     func test_flowingGlass_structure() {
-        // backing layer 为容器：底渐变 + 每个 blob 一个径向渐变子层
+        // backing layer 为容器：底渐变(axial) + blob 图像层（CGImage 预渲染——
+        // macOS 26 径向/conic 子层不渲染，真机实证）
         let spec = SkinThemeID.aurora.backdropSpec
         let glass = FlowingGlassView(skin: .aurora)
         glass.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
@@ -29,12 +30,13 @@ final class FlowLightThemeTests: XCTestCase {
         XCTAssertFalse(glass is NSVisualEffectView, "不得基于特效视图（会干扰动画）")
         XCTAssertFalse(glass.layer is CAGradientLayer, "backing 层应为容器而非单渐变")
 
-        let gradients = glass.layer!.sublayers?.compactMap { $0 as? CAGradientLayer } ?? []
-        XCTAssertEqual(gradients.count, spec.blobs.count + 1,
-                       "子层 = 底渐变 1 + blob \(spec.blobs.count)")
-        XCTAssertEqual(gradients.first?.type, .axial, "首层为底渐变")
-        let blobs = gradients.dropFirst()
-        XCTAssertTrue(blobs.allSatisfy { $0.type == .radial }, "blob 必须是径向渐变（浮引同款）")
+        let base = glass.layer!.sublayers?.compactMap { $0 as? CAGradientLayer } ?? []
+        XCTAssertEqual(base.count, 1, "仅底渐变一个 CAGradientLayer（axial）")
+        XCTAssertEqual(base.first?.type, .axial, "底渐变为 axial")
+
+        let blobs = glass.layer!.sublayers?.filter { ($0.value(forKey: "name") as? String)?.hasPrefix("blob-") == true } ?? []
+        XCTAssertEqual(blobs.count, spec.blobs.count, "blob 层 = 规格编排数")
+        XCTAssertTrue(blobs.allSatisfy { $0.contents != nil }, "blob 必须挂预渲染图像（径向子层本机不渲染）")
     }
 
     func test_flowingGlass_switchSkin_rebuildsLayers() {
@@ -46,8 +48,8 @@ final class FlowLightThemeTests: XCTestCase {
         XCTAssertEqual(glass.skin, .stardust)
     }
 
-    /// 幻彩流光 1:1 结构：双 conic 彩环（容器+遮罩+conic 子层）。
-    func test_flowingGlass_prismaticHasConicRings() {
+    /// 幻彩流光 1:1 结构：双彩环（环带遮罩烘进位图，挂 contents）。
+    func test_flowingGlass_prismaticHasRingImages() {
         let glass = FlowingGlassView(skin: .prismaticFlow)
         glass.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
         var names: [String] = []
@@ -56,10 +58,11 @@ final class FlowLightThemeTests: XCTestCase {
             layer.sublayers?.forEach(walk)
         }
         walk(glass.layer!)
-        XCTAssertEqual(names.filter { $0.hasSuffix("-conic") }.count, 2,
-                       "幻彩流光必须有两个 conic 彩环（光谱环+丝带环）")
-        XCTAssertEqual(names.filter { $0.hasPrefix("ring-") && !$0.hasSuffix("-conic") }.count, 2,
-                       "每个彩环应有独立容器（挂径向羽化遮罩）")
+        let rings = names.filter { $0.hasPrefix("ring-") }
+        XCTAssertEqual(rings.count, 2, "光谱环 + 丝带环")
+        let ringLayers = glass.layer!.sublayers?.filter { ($0.value(forKey: "name") as? String)?.hasPrefix("ring-") == true } ?? []
+        XCTAssertTrue(ringLayers.allSatisfy { $0.contents != nil },
+                      "彩环必须挂预渲染图像（conic 子层本机不渲染）")
     }
 
     /// 流星 1:1 结构：6 条独立流星层。
@@ -161,5 +164,63 @@ final class FlowLightThemeTests: XCTestCase {
         XCTAssertEqual(window.backgroundColor, UITheme.panelBackground,
                        "标题栏底色必须为皮肤兜底色（不能透明）")
         XCTAssertTrue(window.titlebarAppearsTransparent, "标题栏透明化与玻璃统一")
+    }
+}
+
+// MARK: - 皮肤卡视觉区分度（用户实证：静谧与极光两张卡近乎全黑——不作辨识）
+
+extension FlowLightThemeTests {
+
+    /// 位图采样辅助：relX/relY 为视图相对坐标（relY 以视图上缘为 0）。
+    /// renderInContext 采样：cacheDisplay 的 HDR 转换会压暗层内容（真机实证），不可信。
+    private func samplePixel(_ view: NSView, relX: CGFloat, relY: CGFloat) throws -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+        let bounds = view.bounds
+        let bmp = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(bounds.width), pixelsHigh: Int(bounds.height),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bmp)
+        view.layer!.render(in: NSGraphicsContext.current!.cgContext)
+        NSGraphicsContext.restoreGraphicsState()
+        let x = Int(bounds.width * relX)
+        let y = Int(bounds.height * relY)
+        let c = try XCTUnwrap(bmp.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+        return (c.redComponent, c.greenComponent, c.blueComponent)
+    }
+
+    private func renderedThumb(_ skin: SkinThemeID) -> NSView {
+        let thumb = SkinThumbView(skin: skin)
+        thumb.frame = NSRect(x: 0, y: 0, width: 168, height: 64)
+        thumb.layoutSubtreeIfNeeded()
+        thumb.layout()
+        return thumb
+    }
+
+    /// 极光卡：主幕帘中心必须渲染出**可见的绿色辉光**（亮度 ≥0.2 且绿主导）。
+    func test_thumb_aurora_visibleGreenGlow() throws {
+        let pixel = try samplePixel(renderedThumb(.aurora), relX: 0.58, relY: 0.60)
+        XCTAssertGreaterThan(max(pixel.r, pixel.g, pixel.b), 0.2,
+                             "极光主幕帘中心必须可见（实际 \(pixel)）")
+        XCTAssertGreaterThan(pixel.g, pixel.r + 0.05, "极光应绿主导（实际 \(pixel)）")
+        XCTAssertGreaterThan(pixel.g, pixel.b + 0.05, "极光应绿主导（实际 \(pixel)）")
+    }
+
+    /// 静谧卡：品红辉光必须可见（官方卡：黑底 + 左侧品红光）。
+    func test_thumb_calm_visibleMagentaGlow() throws {
+        let pixel = try samplePixel(renderedThumb(.calm), relX: 0.18, relY: 0.24)
+        XCTAssertGreaterThan(max(pixel.r, pixel.g, pixel.b), 0.15,
+                             "静谧品红光必须可见（实际 \(pixel)）")
+        XCTAssertGreaterThan(pixel.r, pixel.g + 0.08, "静谧应红主导（实际 \(pixel)）")
+        XCTAssertGreaterThan(pixel.b, pixel.g + 0.05, "静谧应紫红主导（实际 \(pixel)）")
+    }
+
+    /// 两张卡不得雷同（用户实证回归）：主光斑采样像素距离 ≥ 0.15。
+    func test_thumb_calmAndAurora_visuallyDistinct() throws {
+        let calm = try samplePixel(renderedThumb(.calm), relX: 0.18, relY: 0.24)
+        let aurora = try samplePixel(renderedThumb(.aurora), relX: 0.58, relY: 0.60)
+        let distance = abs(calm.r - aurora.r) + abs(calm.g - aurora.g) + abs(calm.b - aurora.b)
+        XCTAssertGreaterThanOrEqual(distance, 0.15,
+                                    "静谧与极光必须视觉可辨（像素距离 \(distance)，calm=\(calm) aurora=\(aurora)）")
     }
 }

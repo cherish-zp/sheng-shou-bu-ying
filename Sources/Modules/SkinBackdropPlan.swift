@@ -194,23 +194,19 @@ public extension SkinThemeID {
     var backdropSpec: SkinBackdropSpec {
         switch self {
         case .calm:
-            // 静谧：官方 hero-cosmos——近黑底 + 紫/蓝/琥珀三道微光 nebula 呼吸
+            // 静谧：官方卡语义——近黑底 + 左侧强品红辉光 + 右上微紫蓝（nebula 呼吸）
             return SkinBackdropSpec(
-                baseColors: [NSColor(srgbRed: 0.012, green: 0.012, blue: 0.03, alpha: 1),
-                             NSColor(srgbRed: 0.02, green: 0.035, blue: 0.055, alpha: 1)],
+                baseColors: [NSColor(srgbRed: 0.02, green: 0.02, blue: 0.028, alpha: 1),
+                             NSColor(srgbRed: 0.04, green: 0.03, blue: 0.07, alpha: 1)],
                 blobs: [
-                    SkinBlob(innerColor: NSColor(srgbRed: 0.57, green: 0.42, blue: 1.0, alpha: 0.16),
-                             center: CGPoint(x: 0.18, y: 0.76), toCenter: CGPoint(x: 0.24, y: 0.68),
-                             radius: 0.55, toScale: 1.1, period: 16, phase: 2,
-                             opacityRange: 0.7...1.0, rotationAmplitude: 0.14),
-                    SkinBlob(innerColor: NSColor(srgbRed: 0.29, green: 0.64, blue: 1.0, alpha: 0.14),
-                             center: CGPoint(x: 0.7, y: 0.72), toCenter: CGPoint(x: 0.62, y: 0.8),
-                             radius: 0.6, toScale: 1.08, period: 19, phase: 6,
+                    SkinBlob(innerColor: NSColor(srgbRed: 0.78, green: 0.10, blue: 0.55, alpha: 0.55),
+                             center: CGPoint(x: 0.16, y: 0.74), toCenter: CGPoint(x: 0.26, y: 0.64),
+                             radius: 0.52, toScale: 1.1, period: 16, phase: 2,
+                             opacityRange: 0.75...1.0, rotationAmplitude: 0.14),
+                    SkinBlob(innerColor: NSColor(srgbRed: 0.35, green: 0.25, blue: 0.9, alpha: 0.3),
+                             center: CGPoint(x: 0.72, y: 0.64), toCenter: CGPoint(x: 0.64, y: 0.72),
+                             radius: 0.44, toScale: 1.08, period: 19, phase: 6,
                              opacityRange: 0.7...1.0, rotationAmplitude: -0.1),
-                    SkinBlob(innerColor: NSColor(srgbRed: 1.0, green: 0.8, blue: 0.45, alpha: 0.06),
-                             center: CGPoint(x: 0.84, y: 0.26), toCenter: CGPoint(x: 0.78, y: 0.32),
-                             radius: 0.4, toScale: 1.12, period: 21, phase: 9,
-                             opacityRange: 0.6...1.0),
                 ],
                 rings: [], decoration: .none, rotatingPalettes: nil)
 

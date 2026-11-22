@@ -294,18 +294,12 @@ final class SkinThumbView: NSView {
         base.frame = bounds
         layer?.addSublayer(base)
 
-        // blob 静态成像（起点摆位）
+        // blob 静态成像（CGImage 预渲染——macOS 26 径向子层不渲染）
         for blob in spec.blobs {
-            let blobLayer = CAGradientLayer()
-            blobLayer.type = .radial
-            if let mid = blob.midColor {
-                blobLayer.colors = [blob.innerColor.cgColor, mid.cgColor, NSColor.clear.cgColor]
-                blobLayer.locations = [0, NSNumber(value: Double(blob.midLocation)), 1]
-            } else {
-                blobLayer.colors = [blob.innerColor.cgColor, NSColor.clear.cgColor]
-            }
-            blobLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
-            blobLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+            let blobLayer = CALayer()
+            blobLayer.contents = SkinBackdropImageFactory.radialImage(
+                inner: blob.innerColor, mid: blob.midColor, midLocation: blob.midLocation)
+            blobLayer.contentsGravity = .resize
             let d = blob.radius * 2 * maxDim
             blobLayer.bounds = CGRect(x: 0, y: 0, width: d, height: d * blob.squash)
             blobLayer.position = CGPoint(x: bounds.width * blob.center.x,
@@ -314,7 +308,7 @@ final class SkinThumbView: NSView {
             layer?.addSublayer(blobLayer)
         }
 
-        // conic 彩环静态成像（官方 maskStops + screen 混合）
+        // conic 彩环静态成像（环带遮罩烘进位图）
         for ring in spec.rings {
             let diameter = ring.outerRadius * 2 * maxDim
             let container = CALayer()
@@ -324,26 +318,12 @@ final class SkinThumbView: NSView {
             if ring.blendScreen {
                 container.compositingFilter = "screenBlendMode"
             }
-
-            let mask = CAGradientLayer()
-            mask.type = .radial
-            mask.colors = [NSColor.clear.cgColor, NSColor.black.cgColor,
-                           NSColor.black.cgColor, NSColor.clear.cgColor]
-            mask.locations = ring.maskStops.map { NSNumber(value: Double($0)) }
-            mask.startPoint = CGPoint(x: 0.5, y: 0.5)
-            mask.endPoint = CGPoint(x: 1.0, y: 0.5)
-            mask.frame = container.bounds
-            container.mask = mask
-
-            let conic = CAGradientLayer()
-            conic.type = .conic
-            conic.colors = ring.conicColors.map(\.cgColor)
-            conic.startPoint = CGPoint(x: 0.5, y: 0.5)
-            conic.endPoint = CGPoint(x: 0.5, y: 0.0)
-            conic.frame = container.bounds
-            conic.setAffineTransform(CGAffineTransform(
+            container.contents = SkinBackdropImageFactory.conicRingImage(
+                conicColors: ring.conicColors, startAngleDegrees: ring.startAngleDegrees,
+                maskStops: ring.maskStops)
+            container.contentsGravity = .resize
+            container.setAffineTransform(CGAffineTransform(
                 rotationAngle: ring.rotationDegrees.first! * .pi / 180 * -1))
-            container.addSublayer(conic)
             layer?.addSublayer(container)
         }
 

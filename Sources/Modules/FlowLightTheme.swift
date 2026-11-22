@@ -28,9 +28,8 @@ public final class FlowingGlassView: NSView {
 
     private let container = CALayer()
     private let baseGradient = CAGradientLayer()
-    private var blobLayers: [CAGradientLayer] = []
+    private var blobLayers: [CALayer] = []
     private var ringContainers: [CALayer] = []
-    private var ringConics: [CAGradientLayer] = []
     private var decorationLayers: [CALayer] = []
     /// field 渐隐遮罩容器（官方 colorflow-field：环+光斑整体边缘消融）
     private var fieldContainer: CALayer?
@@ -114,7 +113,7 @@ public final class FlowingGlassView: NSView {
         (blobLayers + ringContainers + decorationLayers).forEach { $0.removeFromSuperlayer() }
         fieldContainer?.removeFromSuperlayer()
         vignetteLayer?.removeFromSuperlayer()
-        blobLayers = []; ringContainers = []; ringConics = []; decorationLayers = []
+        blobLayers = []; ringContainers = []; decorationLayers = []
         fieldContainer = nil; vignetteLayer = nil
         paletteTimer?.invalidate()
         paletteTimer = nil
@@ -145,23 +144,18 @@ public final class FlowingGlassView: NSView {
         }
 
         for (index, blob) in spec.blobs.enumerated() {
-            let blobLayer = CAGradientLayer()
-            blobLayer.type = .radial
-            if let mid = blob.midColor {
-                blobLayer.colors = [blob.innerColor.cgColor, mid.cgColor, NSColor.clear.cgColor]
-                blobLayer.locations = [0, NSNumber(value: Double(blob.midLocation)), 1]
-            } else {
-                blobLayer.colors = [blob.innerColor.cgColor, NSColor.clear.cgColor]
-            }
-            blobLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
-            blobLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+            // macOS 26 实测：CAGradientLayer .radial 子层不渲染 → CGImage 预渲染挂载
+            let blobLayer = CALayer()
+            blobLayer.contents = SkinBackdropImageFactory.radialImage(
+                inner: blob.innerColor, mid: blob.midColor, midLocation: blob.midLocation)
+            blobLayer.contentsGravity = .resize
             blobLayer.name = "blob-\(index)"
             (blob.inField ? fieldContainer ?? container : container).addSublayer(blobLayer)
             blobLayers.append(blobLayer)
         }
 
         for (index, ring) in spec.rings.enumerated() {
-            // 结构：环容器（径向羽化遮罩随动）→ conic 子层。
+            // macOS 26 实测：.conic 子层同样不渲染 → conic+环带遮罩烘进单张位图。
             // 官方形变作用在整环元素：旋转/形变/平移动画挂在容器上，环形状随缩放呼吸
             let ringHost = fieldContainer ?? container
             let ringContainer = CALayer()
@@ -170,26 +164,12 @@ public final class FlowingGlassView: NSView {
             if ring.blendScreen {
                 ringContainer.compositingFilter = "screenBlendMode"   // 官方 mix-blend-mode: screen
             }
-
-            let mask = CAGradientLayer()
-            mask.type = .radial
-            mask.colors = [NSColor.clear.cgColor, NSColor.black.cgColor,
-                           NSColor.black.cgColor, NSColor.clear.cgColor]
-            mask.locations = ring.maskStops.map { NSNumber(value: Double($0)) }
-            mask.startPoint = CGPoint(x: 0.5, y: 0.5)
-            mask.endPoint = CGPoint(x: 1.0, y: 0.5)
-            ringContainer.mask = mask
-
-            let conic = CAGradientLayer()
-            conic.type = .conic
-            conic.colors = ring.conicColors.map(\.cgColor)
-            conic.startPoint = CGPoint(x: 0.5, y: 0.5)   // conic 以 startPoint 为圆心
-            conic.endPoint = CGPoint(x: 0.5, y: 0.0)     // 起始角向上
-            conic.name = "ring-\(index)-conic"
-            ringContainer.addSublayer(conic)
+            ringContainer.contents = SkinBackdropImageFactory.conicRingImage(
+                conicColors: ring.conicColors, startAngleDegrees: ring.startAngleDegrees,
+                maskStops: ring.maskStops)
+            ringContainer.contentsGravity = .resize
             ringHost.addSublayer(ringContainer)
             ringContainers.append(ringContainer)
-            ringConics.append(conic)
         }
 
         installDecoration(spec.decoration)
@@ -303,18 +283,12 @@ public final class FlowingGlassView: NSView {
             blobLayer.position = point(for: blob.center, in: bounds)
         }
 
-        // 彩环：容器方形（外径为边长一半），conic 铺满容器
+        // 彩环：容器方形（外径为边长一半），环位图铺满容器
         for (index, ring) in spec.rings.enumerated() where index < ringContainers.count {
             let ringContainer = ringContainers[index]
             let diameter = ring.outerRadius * 2 * maxDim
             ringContainer.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
             ringContainer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-            if let mask = ringContainer.mask {
-                mask.frame = ringContainer.bounds
-            }
-            if index < ringConics.count {
-                ringConics[index].frame = ringContainer.bounds
-            }
         }
 
         for layer in decorationLayers {
@@ -610,11 +584,8 @@ public final class FlowingGlassView: NSView {
         CATransaction.setAnimationDuration(1.2)
         for (index, blobLayer) in blobLayers.enumerated() {
             let color = next[index % max(1, next.count)]
-            if blobLayer.locations?.count == 3 {
-                blobLayer.colors = [color.cgColor, color.cgColor, NSColor.clear.cgColor]
-            } else {
-                blobLayer.colors = [color.cgColor, NSColor.clear.cgColor]
-            }
+            blobLayer.contents = SkinBackdropImageFactory.radialImage(
+                inner: color, mid: nil, midLocation: 0.4)
         }
         CATransaction.commit()
     }
