@@ -28,6 +28,12 @@ final class HotkeyPanelModule: NSObject {
     private var resultContainer: NSView?
     private var resultStack: NSStackView?
 
+    // MARK: 测试钩子（搜索结果浮层布局/主题契约）
+    var searchResultsContainerForTesting: NSView? { resultContainer }
+    var searchFieldForTesting: NSSearchField? { searchField }
+    func layoutSubtreeIfNeededForTesting() { window?.contentView?.layoutSubtreeIfNeeded() }
+    func hidePanelForTesting() { hidePanel() }
+
     /// 正在隐藏面板（orderOut 会触发 didResignKey，用标志避免自我递归关窗）。
     private var isDismissing = false
     private var escMonitor: Any?
@@ -226,7 +232,7 @@ final class HotkeyPanelModule: NSObject {
     private func buildSearchResults(in content: NSView) {
         let container = NSView()
         container.wantsLayer = true
-        container.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.96).cgColor
+        container.layer?.backgroundColor = UITheme.panelBackground.cgColor   // 主题深色（旧白底残留已除）
         container.layer?.cornerRadius = 10
         container.layer?.borderWidth = 1
         container.layer?.borderColor = UITheme.hairline.cgColor
@@ -249,6 +255,15 @@ final class HotkeyPanelModule: NSObject {
         content.addSubview(container)
         resultContainer = container
         resultStack = stack
+
+        // 位置约束：锚定搜索框正下方（旧版无任何位置约束 → Auto Layout
+        // 随意放置在 (0,0)=左下角、被面板裁切——用户实证）
+        guard let searchField else { return }
+        NSLayoutConstraint.activate([
+            container.leadingAnchor.constraint(equalTo: searchField.leadingAnchor),
+            container.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 6),
+            container.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -34),
+        ])
     }
 
     /// 关闭路径：Esc（局部 keyDown 监听，面板可见时消费）+ 失去 key 自动关闭。

@@ -74,6 +74,7 @@ targets:
       - path: Sources/App/Snippets/SnippetManager.swift
       - path: Sources/App/Snippets/SnippetManagerWindow.swift
       - path: Sources/App/TransferShelf
+      - path: Sources/App/HotkeyPanel/HotkeyPanelModule.swift
       - path: Sources/App/Skin/SkinMenuController.swift
       - path: Sources/App/Screenshot/PinWindow.swift
       - path: Sources/App/Screenshot/PinContextMenu.swift
