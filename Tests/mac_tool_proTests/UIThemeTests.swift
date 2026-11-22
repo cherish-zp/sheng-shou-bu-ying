@@ -1,8 +1,8 @@
 import XCTest
 import AppKit
 
-/// TDD: UITheme 深色主题应用 —— 全部功能窗口必须呈现深色面板（对标浮引），
-/// 杜绝"内容层深色但窗口本体/滚动区仍白"的半吊子换肤。
+/// TDD: UITheme 皮肤化令牌 —— 颜色令牌动态委托当前皮肤 chrome（深色族），
+/// 几何/语义色保持不变；applyDark 外观跟随皮肤深浅。
 final class UIThemeTests: XCTestCase {
 
     func test_applyDarkWindow_flowingGlassContract() {
@@ -12,7 +12,10 @@ final class UIThemeTests: XCTestCase {
 
         UITheme.applyDark(window)
 
-        XCTAssertEqual(window.appearance?.name, .aqua, "流光玻璃为浅色外观")
+        XCTAssertEqual(window.appearance?.name, .darkAqua,
+                       "皮肤为深色族：原生控件须渲染为 darkAqua")
+        XCTAssertEqual(window.backgroundColor, UITheme.panelBackground,
+                       "窗口兜底底色 = 皮肤面板底色")
         _ = window // contentView 异步注入玻璃（applyDark 内部幂等）
     }
 
@@ -27,19 +30,26 @@ final class UIThemeTests: XCTestCase {
         XCTAssertFalse(scroll.drawsBackground, "滚动区白底必须关闭")
         XCTAssertEqual(scroll.backgroundColor, .clear)
         XCTAssertEqual(table.backgroundColor, .clear)
-        XCTAssertFalse(table.usesAlternatingRowBackgroundColors, "交替行浅色条与深色主题冲突")
+        XCTAssertFalse(table.usesAlternatingRowBackgroundColors, "交替行浅色条与深色皮肤冲突")
     }
 
-    func test_toolbarTokens_areLightGlassWithDarkChrome() {
-        // 流光化：工具条底=浅玻璃（亮），控件叠加=深色低透明，文字=深色
+    func test_toolbarTokens_followSkinDarkFamily() {
+        // 深色族皮肤：工具条底=深玻璃（暗）、文字=亮色
         func compositedBrightness(_ c: NSColor) -> Double {
             let rgb = c.usingColorSpace(.deviceRGB)!
             let a = rgb.alphaComponent
             return (rgb.redComponent * a + rgb.greenComponent * a + rgb.blueComponent * a) / 3
         }
-        XCTAssertGreaterThan(compositedBrightness(UITheme.toolbarBackground), 0.5, "工具条底应为浅玻璃")
-        XCTAssertLessThan(compositedBrightness(UITheme.toolbarControl), 0.3, "控件叠加应为深色低透明")
-        XCTAssertLessThan(compositedBrightness(UITheme.chromeText), 0.4, "chrome 文字应为深色")
+        XCTAssertLessThan(compositedBrightness(UITheme.toolbarBackground), 0.3, "工具条底应为深玻璃")
+        XCTAssertLessThan(UITheme.toolbarControl.alphaComponent, 0.25, "控件叠加应为低透明")
+        XCTAssertGreaterThan(compositedBrightness(UITheme.chromeText), 0.6, "chrome 文字应为亮色")
+    }
+
+    func test_tokenGeometryAndSemantics_stable() {
+        // 几何与语义色不随皮肤变化
+        XCTAssertEqual(UITheme.panelCornerRadius, 14)
+        XCTAssertEqual(UITheme.accent, .systemBlue)
+        XCTAssertEqual(UITheme.destructive, .systemRed)
     }
 
     func test_categoryColor_stableForSameKey() {

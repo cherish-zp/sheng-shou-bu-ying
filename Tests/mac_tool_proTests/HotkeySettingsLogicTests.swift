@@ -99,11 +99,13 @@ final class HotkeySettingsLogicTests: XCTestCase {
         guard let table = findTableView(in: window.contentView!) else {
             return XCTFail("设置窗口内应有分类列表")
         }
-        XCTAssertEqual(table.numberOfRows, 4, "侧栏应有四个分类（片段管理已迁出为独立面板）")
+        XCTAssertEqual(table.numberOfRows, 5, "侧栏应有五个分类（外观 pane 皮肤系统新增）")
         let general = table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTableCellView
-        let hotkey = table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? NSTableCellView
+        let appearance = table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? NSTableCellView
+        let hotkey = table.view(atColumn: 0, row: 2, makeIfNecessary: true) as? NSTableCellView
         XCTAssertEqual(general?.textField?.stringValue, "通用")
-        XCTAssertEqual(hotkey?.textField?.stringValue, "快捷键", "「快捷键」应紧跟「通用」")
+        XCTAssertEqual(appearance?.textField?.stringValue, "外观", "「外观」应紧跟「通用」")
+        XCTAssertEqual(hotkey?.textField?.stringValue, "快捷键", "「快捷键」应紧随「外观」")
     }
 
     func test_settingsWindow_selectingHotkeyShowsPane() {
@@ -112,23 +114,23 @@ final class HotkeySettingsLogicTests: XCTestCase {
         guard let table = findTableView(in: window.contentView!) else {
             return XCTFail("设置窗口内应有分类列表")
         }
-        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
         window.contentView?.layoutSubtreeIfNeeded()
 
         guard let split = window.contentView?.subviews.compactMap({ $0 as? NSSplitView }).first else {
             return XCTFail("设置窗口内应有 NSSplitView")
         }
-        XCTAssertEqual(split.arrangedSubviews.count, 5, "分类栏 + 四个分类面板")
+        XCTAssertEqual(split.arrangedSubviews.count, 6, "分类栏 + 五个分类面板")
         let panes = Array(split.arrangedSubviews.dropFirst())
-        XCTAssertFalse(panes[1].isHidden, "选中「快捷键」时其面板应可见")
-        XCTAssertTrue(panes[1] is HotkeySettingsPaneView, "index 1 应为快捷键面板")
-        for (index, pane) in panes.enumerated() where index != 1 {
+        XCTAssertFalse(panes[2].isHidden, "选中「快捷键」时其面板应可见")
+        XCTAssertTrue(panes[2] is HotkeySettingsPaneView, "index 2 应为快捷键面板")
+        for (index, pane) in panes.enumerated() where index != 2 {
             XCTAssertTrue(pane.isHidden, "分类 \(index) 的面板在选中「快捷键」时应隐藏")
         }
         // 流光玻璃统一在窗口级一层（contentView 底层），pane 内不再重复注入
         XCTAssertTrue(window.contentView!.subviews.contains { $0 is FlowingGlassView },
                       "设置窗口应注入流光玻璃（窗口级一层）")
-        XCTAssertFalse(panes[1].subviews.contains { $0 is FlowingGlassView },
+        XCTAssertFalse(panes[2].subviews.contains { $0 is FlowingGlassView },
                        "pane 内不得重复注入玻璃（避免多层叠加）")
     }
 
@@ -139,7 +141,7 @@ final class HotkeySettingsLogicTests: XCTestCase {
         guard let split = window.contentView?.subviews.compactMap({ $0 as? NSSplitView }).first else {
             return XCTFail("设置窗口内应有 NSSplitView")
         }
-        let pane = split.arrangedSubviews[2]
+        let pane = split.arrangedSubviews[3]
         XCTAssertTrue(pane is HotkeySettingsPaneView)
 
         var segments: [NSSegmentedControl] = []
@@ -174,7 +176,7 @@ final class HotkeySettingsLogicTests: XCTestCase {
         let window = makeSettingsWindow()
         window.contentView?.layoutSubtreeIfNeeded()
 
-        guard let pane = window.contentView?.subviews.compactMap({ $0 as? NSSplitView }).first?.arrangedSubviews[2],
+        guard let pane = window.contentView?.subviews.compactMap({ $0 as? NSSplitView }).first?.arrangedSubviews[3],
               pane is HotkeySettingsPaneView else {
             return XCTFail("未找到快捷键面板")
         }
@@ -201,7 +203,7 @@ final class HotkeySettingsLogicTests: XCTestCase {
         let window = makeSettingsWindow()
         window.contentView?.layoutSubtreeIfNeeded()
 
-        guard let pane = window.contentView?.subviews.compactMap({ $0 as? NSSplitView }).first?.arrangedSubviews[2] else {
+        guard let pane = window.contentView?.subviews.compactMap({ $0 as? NSSplitView }).first?.arrangedSubviews[3] else {
             return XCTFail("未找到快捷键面板")
         }
         guard let scroll = findScrollView(in: pane) else {

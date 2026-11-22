@@ -83,6 +83,7 @@ final class TransferShelfPanelController: NSObject {
     /// 拖拽呼出维持顶部热区定位。
     @discardableResult
     func showPanel(manual: Bool = false) -> Bool {
+        SkinStore.shared.rollForSummon()   // 随机模式：呼出换肤（浮引同款语义）
         purgeInvalidItems()
         let panel = shelfPanel ?? makePanel()
         shelfPanel = panel

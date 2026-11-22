@@ -159,6 +159,7 @@ final class ClipboardHistoryModule: NSObject {
     func showWindow() {
         // 记录呼出时的前台应用：粘贴时把焦点还给它（⌘V 落到用户正在使用的 app）。
         frontmostAppAtShow = NSWorkspace.shared.frontmostApplication
+        SkinStore.shared.rollForSummon()   // 随机模式：呼出换肤（浮引同款语义）
         if window == nil { buildWindow() }
         guard let panel = window else { return }
         positionAtBottom(panel)
@@ -192,7 +193,7 @@ final class ClipboardHistoryModule: NSObject {
         panel.hasShadow = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.appearance = NSAppearance(named: .aqua)
+        panel.appearance = NSAppearance(named: UITheme.controlAppearance)
         window = panel
 
         let content = NSView(frame: NSRect(origin: .zero, size: size))
@@ -208,6 +209,7 @@ final class ClipboardHistoryModule: NSObject {
         content.layer?.borderColor = UITheme.hairline.cgColor
         panel.contentView = content
         UITheme.installFlowingGlass(in: content)
+        content.menu = SkinMenuController.shared.build()   // 空白处右键换肤
 
         buildTopBar(in: content)
         buildCardFlow(in: content)

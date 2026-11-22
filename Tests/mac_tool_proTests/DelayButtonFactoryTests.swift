@@ -18,11 +18,11 @@ final class DelayButtonFactoryTests: XCTestCase {
         }
     }
 
-    func test_labelIsDarkOnGlass() {
+    func test_labelFollowsSkinChromeText() {
+        // 皮肤化（深色族）：工具条文字跟随皮肤 chromeText（亮色）
         let button = ToolbarButtonFactory.delayButton(seconds: 3, target: nil, action: nil)
         let color = button.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
-        let rgb = color?.usingColorSpace(.deviceRGB)
-        XCTAssertLessThan(rgb?.redComponent ?? 1, 0.4, "浅玻璃面板上标签应为深色")
+        XCTAssertEqual(color, UITheme.chromeText, "延时按钮标签应使用皮肤 chromeText")
     }
 
     func test_tagCarriesSeconds() {

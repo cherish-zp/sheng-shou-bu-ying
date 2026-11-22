@@ -76,40 +76,42 @@ final class CopyToastPresenter: NSObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle]
         panel.hidesOnDeactivate = false
 
-        let visual = NSVisualEffectView()
-        visual.material = .hudWindow
-        visual.blendingMode = .behindWindow
-        visual.state = .active
-        visual.wantsLayer = true
-        visual.layer?.cornerRadius = CopyToastSpec.cornerRadius
-        visual.layer?.masksToBounds = true
-        visual.translatesAutoresizingMaskIntoConstraints = false
-        panel.contentView = visual
+        // 皮肤化：走统一玻璃体系（随当前皮肤），不再用原生 HUD 材质
+        let container = NSView()
+        container.wantsLayer = true
+        container.layer?.backgroundColor = UITheme.panelBackground.cgColor
+        container.layer?.cornerRadius = CopyToastSpec.cornerRadius
+        container.layer?.masksToBounds = true
+        container.layer?.borderWidth = 1
+        container.layer?.borderColor = UITheme.hairline.cgColor
+        container.translatesAutoresizingMaskIntoConstraints = false
+        panel.contentView = container
+        UITheme.installFlowingGlass(in: container)
 
         let symbol = NSImage(
             systemSymbolName: CopyToastSpec.symbolName,
             accessibilityDescription: CopyToastSpec.successMessage
         ) ?? NSImage()
         let icon = NSImageView(image: symbol)
-        icon.contentTintColor = .controlAccentColor
+        icon.contentTintColor = UITheme.accent
         icon.translatesAutoresizingMaskIntoConstraints = false
-        visual.addSubview(icon)
+        container.addSubview(icon)
 
         let label = NSTextField(labelWithString: CopyToastSpec.successMessage)
         label.font = .systemFont(ofSize: 13, weight: .medium)
-        label.textColor = .labelColor
+        label.textColor = UITheme.textPrimary
         label.translatesAutoresizingMaskIntoConstraints = false
-        visual.addSubview(label)
+        container.addSubview(label)
 
         NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: visual.leadingAnchor, constant: 14),
-            icon.centerYAnchor.constraint(equalTo: visual.centerYAnchor),
+            icon.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            icon.centerYAnchor.constraint(equalTo: container.centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 18),
             icon.heightAnchor.constraint(equalToConstant: 18),
 
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 7),
-            label.centerYAnchor.constraint(equalTo: visual.centerYAnchor),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: visual.trailingAnchor, constant: -14),
+            label.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -14),
         ])
 
         return panel

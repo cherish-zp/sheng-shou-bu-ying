@@ -48,6 +48,7 @@ final class HotkeyPanelModule: NSObject {
     // MARK: - 显示/隐藏
 
     func showPanel() {
+        SkinStore.shared.rollForSummon()   // 随机模式：呼出换肤（浮引同款语义）
         if window == nil { buildWindow() }
         guard let panel = window else { return }
         NSApp.activate(ignoringOtherApps: true)
@@ -78,7 +79,7 @@ final class HotkeyPanelModule: NSObject {
         panel.hasShadow = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.appearance = NSAppearance(named: .aqua)
+        panel.appearance = NSAppearance(named: UITheme.controlAppearance)
         window = panel
 
         let content = NSView(frame: NSRect(origin: .zero, size: size))
@@ -91,6 +92,7 @@ final class HotkeyPanelModule: NSObject {
         content.layer?.borderColor = UITheme.hairline.cgColor
         panel.contentView = content
         UITheme.installFlowingGlass(in: content)
+        content.menu = SkinMenuController.shared.build()   // 空白处右键换肤
 
         buildTopBar(in: content)
         buildKeyboard(in: content)

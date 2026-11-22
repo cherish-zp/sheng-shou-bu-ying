@@ -27,6 +27,7 @@ final class SnippetPanelModule: NSObject {
     private var displayed: [Snippet] = []
 
     func showPanel() {
+        SkinStore.shared.rollForSummon()   // 随机模式：呼出换肤（浮引同款语义）
         if panel == nil { buildWindow() }
         guard let panel else { return }
         // 清空残留搜索词：面板复用（isReleasedWhenClosed=false），残留会让每次
@@ -76,7 +77,7 @@ final class SnippetPanelModule: NSObject {
         panel.hasShadow = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.appearance = NSAppearance(named: .aqua)
+        panel.appearance = NSAppearance(named: UITheme.controlAppearance)
         self.panel = panel
 
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 880, height: 280))
@@ -89,6 +90,7 @@ final class SnippetPanelModule: NSObject {
         content.layer?.borderColor = UITheme.hairline.cgColor
         panel.contentView = content
         UITheme.installFlowingGlass(in: content)
+        content.menu = SkinMenuController.shared.build()   // 空白处右键换肤
 
         buildTopBar(in: content)
         buildCardFlow(in: content)
@@ -241,7 +243,7 @@ final class SnippetPanelModule: NSObject {
         sheet.title = snippet == nil ? "新增片段" : "编辑片段"
         sheet.isReleasedWhenClosed = false
         sheet.center()
-        sheet.appearance = NSAppearance(named: .aqua)
+        sheet.appearance = NSAppearance(named: UITheme.controlAppearance)
 
         let keyField = NSTextField()
         keyField.placeholderString = "片段名（如：ftp下载）"

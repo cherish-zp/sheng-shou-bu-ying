@@ -1,24 +1,26 @@
 import AppKit
 
-/// UI 设计令牌：对标浮引的深色面板风格（深底 + 彩色分类点缀 + 系统蓝强调）。
-/// 所有新功能窗口统一从此取色，保证视觉一致；变更只改这里。
+/// UI 设计令牌：所有窗口统一从此取色保证视觉一致。
+/// 皮肤化（对标浮引 9 种背景动效）：颜色令牌不再写死，动态委托给
+/// 当前皮肤的 chrome 调色板（SkinStore 驱动，skinDidChange 广播重建）；
+/// 几何常量与语义强调色保持不变。
 public enum UITheme {
 
-    // MARK: - 面板基调（深色，不随系统外观切换）
+    // MARK: - 面板基调（随皮肤）
 
-    /// 面板底色（流光玻璃由 FlowingGlassView 承担，此处为兜底浅色）。
-    public static let panelBackground = NSColor(srgbRed: 0.97, green: 0.95, blue: 0.99, alpha: 0.6)
-    /// 卡片底色（白色半透明，玻璃上再叠一层）。
-    public static let cardBackground = NSColor.white.withAlphaComponent(0.45)
+    /// 面板底色（流光玻璃由 FlowingGlassView 承担，此处为兜底色）。
+    public static var panelBackground: NSColor { SkinStore.shared.currentChrome.panelBackground }
+    /// 卡片底色（玻璃上再叠一层）。
+    public static var cardBackground: NSColor { SkinStore.shared.currentChrome.cardBackground }
     /// 卡片悬停底色。
-    public static let cardHover = NSColor.white.withAlphaComponent(0.7)
-    /// 描边/分隔（深色低透明）。
-    public static let hairline = NSColor.black.withAlphaComponent(0.10)
+    public static var cardHover: NSColor { SkinStore.shared.currentChrome.cardHover }
+    /// 描边/分隔。
+    public static var hairline: NSColor { SkinStore.shared.currentChrome.hairline }
 
     // MARK: - 文字
 
-    public static let textPrimary = NSColor(srgbRed: 0.12, green: 0.10, blue: 0.16, alpha: 1)
-    public static let textSecondary = NSColor.black.withAlphaComponent(0.5)
+    public static var textPrimary: NSColor { SkinStore.shared.currentChrome.textPrimary }
+    public static var textSecondary: NSColor { SkinStore.shared.currentChrome.textSecondary }
 
     // MARK: - 强调与语义色
 
@@ -47,16 +49,22 @@ public enum UITheme {
         return categoryPalette[index]
     }
 
-    // MARK: - 截图套件工具条（深色 chrome）
+    // MARK: - 截图套件工具条（随皮肤 chrome）
 
-    /// 工具条/浮层底色（流光化：玻璃由 FlowingGlassView 承担，此为兜底浅色）。
-    public static let toolbarBackground = NSColor.white.withAlphaComponent(0.55)
-    /// 工具条上的次级控件底（深色低透明叠加）。
-    public static let toolbarControl = NSColor.black.withAlphaComponent(0.06)
+    /// 工具条/浮层底色（流光化：玻璃由 FlowingGlassView 承担，此为兜底色）。
+    public static var toolbarBackground: NSColor { SkinStore.shared.currentChrome.toolbarBackground }
+    /// 工具条上的次级控件底（低透明叠加）。
+    public static var toolbarControl: NSColor { SkinStore.shared.currentChrome.toolbarControl }
     /// 工具条分隔线。
-    public static let toolbarSeparator = NSColor.black.withAlphaComponent(0.10)
-    /// 工具条文字/单色图标色（玻璃上为深色）。
-    public static let chromeText = textPrimary
+    public static var toolbarSeparator: NSColor { SkinStore.shared.currentChrome.toolbarSeparator }
+    /// 工具条文字/单色图标色。
+    public static var chromeText: NSColor { textPrimary }
+
+    // MARK: - 控件外观（皮肤深色族 → darkAqua，原生控件白字深底）
+
+    public static var controlAppearance: NSAppearance.Name {
+        SkinStore.shared.currentChrome.prefersDark ? .darkAqua : .aqua
+    }
 
     // MARK: - 几何
 
@@ -91,13 +99,13 @@ public enum UITheme {
             y: target.frame.midY - frame.height / 2))
     }
 
-    /// 窗口流光化：透明底 + 浅色外观 + 异步注入流光玻璃背景层。
+    /// 窗口流光化：透明底 + 皮肤族外观 + 异步注入流光玻璃背景层。
     /// 所有功能窗口 show/init 时必须调用；contentView 稍后设置也能生效（异步兜底）。
     public static func applyDark(_ window: NSWindow) {
-        // 标题栏不在 contentView 内、玻璃管不到——底色必须是浅色可读（不能透明）
+        // 标题栏不在 contentView 内、玻璃管不到——底色必须可读（不能透明）
         window.backgroundColor = panelBackground
         window.titlebarAppearsTransparent = true
-        window.appearance = NSAppearance(named: .aqua)
+        window.appearance = NSAppearance(named: controlAppearance)
         if let content = window.contentView {
             installFlowingGlass(in: content)
         }

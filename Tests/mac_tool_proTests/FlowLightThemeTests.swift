@@ -1,18 +1,11 @@
 import XCTest
 import AppKit
 
-/// TDD: 流光主题 —— 调色板/动效策略/令牌翻转（浅磨砂玻璃 + 深色文字，对标浮引流光）。
+/// TDD: 皮肤 blob 引擎 —— 结构（容器层+底渐变+blob 编排）、渲染回归网
+/// （bitmap 实渲染像素采样，白屏历史问题的防线）、换肤重建、动效策略。
 final class FlowLightThemeTests: XCTestCase {
 
-    func test_palette_fourPastelColors() {
-        XCTAssertEqual(FlowLightPalette.colors.count, 4)
-        for color in FlowLightPalette.colors {
-            let rgb = color.usingColorSpace(.deviceRGB)!
-            let brightness = (rgb.redComponent + rgb.greenComponent + rgb.blueComponent) / 3
-            XCTAssertGreaterThan(brightness, 0.5, "流光色应为柔和亮色")
-            XCTAssertLessThan(brightness, 0.95, "不应接近纯白")
-        }
-    }
+    // MARK: - 动效策略
 
     func test_motionPolicy_respectsReducedMotion() {
         XCTAssertFalse(FlowLightMotion.shouldAnimate(reduceMotion: true),
@@ -20,102 +13,45 @@ final class FlowLightThemeTests: XCTestCase {
         XCTAssertTrue(FlowLightMotion.shouldAnimate(reduceMotion: false))
     }
 
-    func test_motionDuration_slow() {
-        XCTAssertGreaterThanOrEqual(FlowLightMotion.cycleDuration, 8, "流动须缓慢（≥8s）")
+    func test_paletteRotationInterval_slow() {
+        XCTAssertGreaterThanOrEqual(FlowLightMotion.paletteRotationInterval, 6,
+                                    "调色板轮换须缓慢（省电）")
     }
 
-    func test_tokens_flippedToLightGlassDarkText() {
-        // 全面流光化后：主文字=深色、卡片=浅玻璃
-        let textRGB = UITheme.textPrimary.usingColorSpace(.deviceRGB)!
-        let textBrightness = (textRGB.redComponent + textRGB.greenComponent + textRGB.blueComponent) / 3
-        XCTAssertLessThan(textBrightness, 0.4, "流光玻璃上主文字应为深色")
-        let cardRGB = UITheme.cardBackground.usingColorSpace(.deviceRGB)!
-        let cardBrightness = (cardRGB.redComponent + cardRGB.greenComponent + cardRGB.blueComponent) / 3
-        XCTAssertGreaterThan(cardBrightness, 0.6, "卡片应为浅玻璃")
-    }
+    // MARK: - 结构
 
-    func test_flowingGlass_backingLayerIsGradient() {
-        // backing layer 直接就是渐变层：时序无关、必然渲染
-        let glass = FlowingGlassView()
+    func test_flowingGlass_structure() {
+        // backing layer 为容器：底渐变 + 每个 blob 一个径向渐变子层
+        let spec = SkinThemeID.aurora.backdropSpec
+        let glass = FlowingGlassView(skin: .aurora)
+        glass.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+
         XCTAssertFalse(glass is NSVisualEffectView, "不得基于特效视图（会干扰动画）")
-        XCTAssertTrue(glass.layer === glass.gradientLayer, "backing layer 必须就是 CAGradientLayer")
-        XCTAssertEqual(glass.gradientLayer.type, .axial)
+        XCTAssertFalse(glass.layer is CAGradientLayer, "backing 层应为容器而非单渐变")
+
+        let gradients = glass.layer!.sublayers?.compactMap { $0 as? CAGradientLayer } ?? []
+        XCTAssertEqual(gradients.count, spec.blobs.count + 1,
+                       "子层 = 底渐变 1 + blob \(spec.blobs.count)")
+        XCTAssertEqual(gradients.first?.type, .axial, "首层为底渐变")
+        let blobs = gradients.dropFirst()
+        XCTAssertTrue(blobs.allSatisfy { $0.type == .radial }, "blob 必须是径向渐变（浮引同款）")
     }
 
-    /// 复刻 app 精确结构：NSWindow + contentView + applyDark + scroll，逐层找白屏元凶。
-    func test_appStructure_rendersGradient() throws {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
-                              styleMask: [.titled, .closable, .resizable],
-                              backing: .buffered, defer: false)
-        window.backgroundColor = .clear
-        window.titlebarAppearsTransparent = true
-        window.appearance = NSAppearance(named: .aqua)
-
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
-        window.contentView = content
-        UITheme.applyDark(window)   // 玻璃注入 content
-
-        let scroll = NSScrollView(frame: content.bounds)
-        scroll.drawsBackground = false
-        let table = NSTableView()
-        table.backgroundColor = .clear
-        scroll.documentView = table
-        content.addSubview(scroll)
-        content.layoutSubtreeIfNeeded()
-
-        guard let bmp = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
-            return XCTFail("bitmap nil")
-        }
-        content.cacheDisplay(in: content.bounds, to: bmp)
-
-        var saturated = 0
-        for (x, y) in [(50, 50), (150, 50), (50, 150), (150, 150)] {
-            guard let c = bmp.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-            let comps = [c.redComponent, c.greenComponent, c.blueComponent]
-            if (comps.max() ?? 0) - (comps.min() ?? 0) > 0.1 { saturated += 1 }
-        }
-        XCTAssertGreaterThanOrEqual(saturated, 2, "app 同构必须渲染渐变（\(saturated)/4 饱和）")
+    func test_flowingGlass_switchSkin_rebuildsLayers() {
+        let glass = FlowingGlassView(skin: .calm)
+        let before = glass.layer!.sublayers?.count ?? 0
+        glass.apply(skin: .stardust)
+        let after = glass.layer!.sublayers?.count ?? 0
+        XCTAssertNotEqual(before, after, "换肤必须重建子层（静谧 1 blob → 星尘 2 blob+18 星点）")
+        XCTAssertEqual(glass.skin, .stardust)
     }
 
-    /// 1:1 复刻 app 窗口结构（含 backgroundColor/titlebar 透明），定位白屏层。
-    func test_appWindowStructure_rendersGradient() throws {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
-                              styleMask: [.titled, .closable, .resizable],
-                              backing: .buffered, defer: false)
-        window.backgroundColor = UITheme.panelBackground
-        window.titlebarAppearsTransparent = true
-        window.appearance = NSAppearance(named: .aqua)
+    // MARK: - 渲染回归网（白屏历史问题的决定性防线）
 
-        let content = FlowingGlassView()
-        content.frame = NSRect(x: 0, y: 0, width: 200, height: 200)
-        window.contentView = content   // contentView 即流光玻璃
-
-        let scroll = NSScrollView(frame: content.bounds)
-        scroll.drawsBackground = false
-        let table = NSTableView()
-        table.backgroundColor = .clear
-        scroll.documentView = table
-        content.addSubview(scroll)
-        content.layoutSubtreeIfNeeded()
-
-        guard let bmp = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
-            return XCTFail("bitmap nil")
-        }
-        content.cacheDisplay(in: content.bounds, to: bmp)
-
-        var saturated = 0
-        for (x, y) in [(50, 50), (150, 50), (50, 150), (150, 150)] {
-            guard let c = bmp.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-            let comps = [c.redComponent, c.greenComponent, c.blueComponent]
-            if (comps.max() ?? 0) - (comps.min() ?? 0) > 0.1 { saturated += 1 }
-        }
-        XCTAssertGreaterThanOrEqual(saturated, 3, "app 同构（含 titlebar 透明）必须渲染渐变")
-    }
-
+    /// 亮色皮肤（丝带）实渲染：大面积高饱和像素，纯白/纯灰 = 渲染失败。
     func test_flowingGlass_rendersSaturatedPixels() throws {
-        // 决定性渲染测试：玻璃视图必须真的画出高饱和渐变（此前静默白屏的回归网）
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 120))
-        let glass = FlowingGlassView()
+        let glass = FlowingGlassView(skin: .ribbon)
         glass.frame = container.bounds
         container.addSubview(glass)
         container.layoutSubtreeIfNeeded()
@@ -123,7 +59,6 @@ final class FlowLightThemeTests: XCTestCase {
         let bmp = try XCTUnwrap(container.bitmapImageRepForCachingDisplay(in: container.bounds))
         container.cacheDisplay(in: container.bounds, to: bmp)
 
-        // 采样四角+中心：必须存在高饱和像素（纯白/纯灰 = 渲染失败）
         var saturated = 0
         var samples = 0
         for (x, y) in [(10, 10), (110, 10), (10, 110), (110, 110), (60, 60)] {
@@ -132,22 +67,60 @@ final class FlowLightThemeTests: XCTestCase {
             let comps = [c.redComponent, c.greenComponent, c.blueComponent]
             if (comps.max() ?? 0) - (comps.min() ?? 0) > 0.1 { saturated += 1 }
         }
-        XCTAssertGreaterThanOrEqual(saturated, 3, "流光玻璃必须渲染出高饱和渐变像素（\(saturated)/\(samples)）")
+        XCTAssertGreaterThanOrEqual(saturated, 3,
+                                    "皮肤玻璃必须渲染出高饱和像素（\(saturated)/\(samples)）")
     }
 
-    func test_palette_saturated_flowPerceptible() {
-        // 饱和度（max-min 分量）> 0.25：颜色间流动才可感知
-        for color in FlowLightPalette.colors {
-            let rgb = color.usingColorSpace(.deviceRGB)!
-            let comps = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent]
-            let saturation = (comps.max() ?? 0) - (comps.min() ?? 0)
-            XCTAssertGreaterThan(saturation, 0.25, "流光色饱和度不足：\(color)")
+    /// 默认皮肤（极光）实渲染：不能是纯白（浅色玻璃时代的回归防线）。
+    func test_flowingGlass_auroraDarkNotWhite() throws {
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 120))
+        let glass = FlowingGlassView(skin: .aurora)
+        glass.frame = container.bounds
+        container.addSubview(glass)
+        container.layoutSubtreeIfNeeded()
+
+        let bmp = try XCTUnwrap(container.bitmapImageRepForCachingDisplay(in: container.bounds))
+        container.cacheDisplay(in: container.bounds, to: bmp)
+        guard let c = bmp.colorAt(x: 60, y: 60)?.usingColorSpace(.deviceRGB) else {
+            return XCTFail("采样失败")
         }
-        // 色相分布：四色两两不同（首尾循环亦不同）
-        for (i, c) in FlowLightPalette.colors.enumerated() {
-            let next = FlowLightPalette.colors[(i + 1) % FlowLightPalette.colors.count]
-            XCTAssertNotEqual(c, next)
+        let brightness = (c.redComponent + c.greenComponent + c.blueComponent) / 3
+        XCTAssertLessThan(brightness, 0.75, "极光中心必须为深色玻璃，不得白屏：\(brightness)")
+    }
+
+    /// app 同构（NSWindow + applyDark + 玻璃注入）实渲染。
+    func test_appStructure_rendersBackdrop() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+                              styleMask: [.titled, .closable, .resizable],
+                              backing: .buffered, defer: false)
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+        window.contentView = content
+        UITheme.applyDark(window)
+
+        content.layoutSubtreeIfNeeded()
+        guard let bmp = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
+            return XCTFail("bitmap nil")
         }
+        content.cacheDisplay(in: content.bounds, to: bmp)
+
+        guard let c = bmp.colorAt(x: 100, y: 100)?.usingColorSpace(.deviceRGB) else {
+            return XCTFail("采样失败")
+        }
+        let brightness = (c.redComponent + c.greenComponent + c.blueComponent) / 3
+        XCTAssertLessThan(brightness, 0.85, "app 同构必须渲染深色皮肤背景（不得白屏）")
+    }
+
+    // MARK: - 令牌（深色族）
+
+    func test_tokens_darkFamily() {
+        // 深色皮肤：主文字=亮白、卡片=深色低透明玻璃（合成亮度须乘 alpha）
+        func composited(_ c: NSColor) -> Double {
+            let rgb = c.usingColorSpace(.deviceRGB)!
+            let a = rgb.alphaComponent
+            return (rgb.redComponent * a + rgb.greenComponent * a + rgb.blueComponent * a) / 3
+        }
+        XCTAssertGreaterThan(composited(UITheme.textPrimary), 0.6, "深色皮肤上主文字应为亮色")
+        XCTAssertLessThan(composited(UITheme.cardBackground), 0.3, "卡片应为深色低透明玻璃")
     }
 
     func test_applyDark_titleBarReadable() {
@@ -156,7 +129,7 @@ final class FlowLightThemeTests: XCTestCase {
         window.backgroundColor = .clear
         UITheme.applyDark(window)
         XCTAssertEqual(window.backgroundColor, UITheme.panelBackground,
-                       "标题栏底色必须为浅色可读（不能透明）")
+                       "标题栏底色必须为皮肤兜底色（不能透明）")
         XCTAssertTrue(window.titlebarAppearsTransparent, "标题栏透明化与玻璃统一")
     }
 }

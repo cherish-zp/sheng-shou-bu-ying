@@ -51,6 +51,7 @@ final class TransferShelfShelfView: NSView {
         layer?.masksToBounds = true
         layer?.backgroundColor = NSColor.clear.cgColor
         UITheme.installFlowingGlass(in: self)
+        menu = SkinMenuController.shared.build()   // 空白处右键换肤
         layer?.borderColor = UITheme.hairline.cgColor
         layer?.borderWidth = TransferShelfLayoutSpec.panelHairlineWidth
 
