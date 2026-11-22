@@ -259,7 +259,7 @@ public final class FlowingGlassView: NSView {
                 dot.shadowRadius = 6
                 dot.shadowOpacity = 0.7
                 dot.shadowOffset = .zero
-                dot.opacity = 0.2
+                dot.opacity = 0.45   // 闪烁区间中值：重挂空窗不闪暗
                 dot.name = "star-\(index)"
                 dot.setValue(NSValue(point: NSPoint(x: x, y: y)), forKey: "skinAnchor")
                 container.addSublayer(dot)
@@ -418,7 +418,8 @@ public final class FlowingGlassView: NSView {
                 orbit.repeatCount = .infinity
                 orbit.calculationMode = .linear
                 orbit.beginTime = now - blob.phase
-                blobLayer.add(orbit, forKey: "skinDrift")
+                Self.reattachPreservingPhase(blobLayer, key: "skinDrift",
+                                             initialBeginTime: orbit.beginTime) { orbit }
             }
 
             let scale = CABasicAnimation(keyPath: "transform.scale")
@@ -429,7 +430,8 @@ public final class FlowingGlassView: NSView {
             scale.repeatCount = .infinity
             scale.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             scale.beginTime = now - blob.phase
-            blobLayer.add(scale, forKey: "skinScale")
+            Self.reattachPreservingPhase(blobLayer, key: "skinScale",
+                                         initialBeginTime: scale.beginTime) { scale }
 
             // 官方 cyan/coral 透明度恒定：上下相等不挂呼吸动画
             if blob.opacityRange.lowerBound != blob.opacityRange.upperBound {
@@ -441,7 +443,8 @@ public final class FlowingGlassView: NSView {
                 breathe.repeatCount = .infinity
                 breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 breathe.beginTime = now - blob.phase
-                blobLayer.add(breathe, forKey: "skinBreathe")
+                Self.reattachPreservingPhase(blobLayer, key: "skinBreathe",
+                                             initialBeginTime: breathe.beginTime) { breathe }
             }
 
             if blob.rotationAmplitude != 0 {
@@ -453,7 +456,8 @@ public final class FlowingGlassView: NSView {
                 rock.repeatCount = .infinity
                 rock.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 rock.beginTime = now - blob.phase
-                blobLayer.add(rock, forKey: "skinRock")
+                Self.reattachPreservingPhase(blobLayer, key: "skinRock",
+                                             initialBeginTime: rock.beginTime) { rock }
             }
         }
     }
@@ -482,7 +486,8 @@ public final class FlowingGlassView: NSView {
             rotate.calculationMode = .linear
             rotate.timingFunctions = easings
             rotate.beginTime = now - ring.phase
-            ringHost.add(rotate, forKey: "ringRotate")
+            Self.reattachPreservingPhase(ringHost, key: "ringRotate",
+                                         initialBeginTime: rotate.beginTime) { rotate }
 
             let scaleX = CAKeyframeAnimation(keyPath: "transform.scale.x")
             scaleX.values = ring.scaleX
@@ -493,7 +498,8 @@ public final class FlowingGlassView: NSView {
             scaleX.calculationMode = .linear
             scaleX.timingFunctions = easings
             scaleX.beginTime = now - ring.phase
-            ringHost.add(scaleX, forKey: "ringScaleX")
+            Self.reattachPreservingPhase(ringHost, key: "ringScaleX",
+                                         initialBeginTime: scaleX.beginTime) { scaleX }
 
             let scaleY = CAKeyframeAnimation(keyPath: "transform.scale.y")
             scaleY.values = ring.scaleY
@@ -504,7 +510,8 @@ public final class FlowingGlassView: NSView {
             scaleY.calculationMode = .linear
             scaleY.timingFunctions = easings
             scaleY.beginTime = now - ring.phase
-            ringHost.add(scaleY, forKey: "ringScaleY")
+            Self.reattachPreservingPhase(ringHost, key: "ringScaleY",
+                                         initialBeginTime: scaleY.beginTime) { scaleY }
 
             // 平移关键帧（官方 translate3d(-2%,3%)→(1%,-2%)）
             if ring.translations.contains(where: { $0 != .zero }) {
@@ -521,7 +528,8 @@ public final class FlowingGlassView: NSView {
                 drift.calculationMode = .linear
                 drift.timingFunctions = easings
                 drift.beginTime = now - ring.phase
-                ringHost.add(drift, forKey: "ringDrift")
+                Self.reattachPreservingPhase(ringHost, key: "ringDrift",
+                                             initialBeginTime: drift.beginTime) { drift }
             }
         }
     }
@@ -544,7 +552,8 @@ public final class FlowingGlassView: NSView {
             fade.duration = streak.cycle
             fade.repeatCount = .infinity
             fade.beginTime = now - streak.delay
-            meteor.add(fade, forKey: "meteorFade")
+            Self.reattachPreservingPhase(meteor, key: "meteorFade",
+                                         initialBeginTime: fade.beginTime) { fade }
 
             let sweep = CAKeyframeAnimation(keyPath: "position")
             sweep.values = [
@@ -558,7 +567,8 @@ public final class FlowingGlassView: NSView {
             sweep.repeatCount = .infinity
             sweep.calculationMode = .linear
             sweep.beginTime = now - streak.delay
-            meteor.add(sweep, forKey: "meteorSweep")
+            Self.reattachPreservingPhase(meteor, key: "meteorSweep",
+                                         initialBeginTime: sweep.beginTime) { sweep }
 
             let grow = CAKeyframeAnimation(keyPath: "transform.scale.x")
             grow.values = [0.28, 0.28, 1.0, 0.44, 0.28]
@@ -567,7 +577,8 @@ public final class FlowingGlassView: NSView {
             grow.duration = streak.cycle
             grow.repeatCount = .infinity
             grow.beginTime = now - streak.delay
-            meteor.add(grow, forKey: "meteorGrow")
+            Self.reattachPreservingPhase(meteor, key: "meteorGrow",
+                                         initialBeginTime: grow.beginTime) { grow }
 
             let twinkle = CAKeyframeAnimation(keyPath: "transform.scale.y")
             twinkle.values = [1.0]
@@ -595,7 +606,8 @@ public final class FlowingGlassView: NSView {
             twinkle.repeatCount = .infinity
             twinkle.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             twinkle.beginTime = now - Double(index % 7) * 1.1   // 官方错相 delay 0-6.1s
-            layer.add(twinkle, forKey: "starTwinkle")
+            Self.reattachPreservingPhase(layer, key: "starTwinkle",
+                                         initialBeginTime: twinkle.beginTime) { twinkle }
 
             if let anchor = layer.value(forKey: "skinAnchor") as? NSValue {
                 let p = anchor.pointValue
@@ -610,7 +622,8 @@ public final class FlowingGlassView: NSView {
                 drift.repeatCount = .infinity
                 drift.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 drift.beginTime = now - Double(index % 7) * 1.1
-                layer.add(drift, forKey: "starDrift")
+                Self.reattachPreservingPhase(layer, key: "starDrift",
+                                             initialBeginTime: drift.beginTime) { drift }
             }
         }
     }
@@ -637,16 +650,47 @@ public final class FlowingGlassView: NSView {
         CATransaction.commit()
     }
 
+    // MARK: - 相位连续重挂（「切画面」根治）
+
+    /// 同 key 动画重挂时**沿用旧相位**：亮度/位置不得瞬跳。
+    /// layout 尺寸变化 / 遮挡同步 / 换肤重建都会重挂——任何一次相位重置
+    /// 都表现为「切画面」（星尘实证）。旧动画不存在时用 initialBeginTime
+    /// （负 delay = 已在途中的官方语义）。
+    static func reattachPreservingPhase(_ layer: CALayer, key: String,
+                                        initialBeginTime: CFTimeInterval? = nil,
+                                        make: () -> CAAnimation) {
+        let old = layer.animation(forKey: key)
+        let anim = make()
+        let now = layer.convertTime(CACurrentMediaTime(), from: nil)
+        if let old, old.duration > 0 {
+            let cycle = old.autoreverses ? old.duration * 2 : old.duration
+            var elapsed = now - old.beginTime
+            if elapsed < 0 { elapsed = 0 }
+            if cycle > 0 { elapsed = elapsed.truncatingRemainder(dividingBy: cycle) }
+            anim.beginTime = now - elapsed
+        } else {
+            anim.beginTime = initialBeginTime ?? now
+        }
+        layer.add(anim, forKey: key)
+    }
+
     // MARK: - 悬停涌动（官方「悬停时流光涌动」）
 
     /// 鼠标掠过面板时流光加速，随后衰减回原速（可重入，连续掠过刷新计时）。
+    private var lastSurgeAt: CFTimeInterval = -10
+    private(set) var surgeCountForTesting = 0
+
     public func surge() {
         guard !reduceMotion else { return }
+        let now = CACurrentMediaTime()
+        let isNewSurge = now - lastSurgeAt >= 0.25   // 节流：连续 mouseMove 不反复重置
+        lastSurgeAt = now
         surgeWorkItem?.cancel()
         if container.speed != Self.surgeIntensity {
             speedBeforeSurge = container.speed   // 涌动前状态（可能为暂停 0）
         }
         container.speed = Self.surgeIntensity
+        if isNewSurge { surgeCountForTesting += 1 }
         let restore = DispatchWorkItem { [weak self] in
             self?.restoreSurge()
         }
@@ -696,19 +740,26 @@ public final class FlowingGlassView: NSView {
         surgeLock.unlock()
         guard needMonitor else { return }
         // 单一共享监听：鼠标在本 app 窗口内移动 → 该窗口下的玻璃涌动
-        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { _ in
-            let location = NSEvent.mouseLocation
-            surgeLock.lock()
-            let glasses = liveGlasses.compactMap(\.glass)
-            surgeLock.unlock()
-            for glass in glasses {
-                if let window = glass.window,
-                   window.frame.contains(location),
-                   window.isVisible {
-                    glass.surge()
-                }
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { event in
+            Self.processMouseEvent(event)
+            return event   // 只观察不改流：必须放行，吞掉会破坏面板悬停链路
+        }
+    }
+
+    /// 监听体：只触发涌动，事件本身照常派发（契约：永不吞事件）。
+    static func shouldForwardMouseEvent(_ event: NSEvent) -> Bool { true }
+
+    private static func processMouseEvent(_ event: NSEvent) {
+        let location = NSEvent.mouseLocation
+        surgeLock.lock()
+        let glasses = liveGlasses.compactMap(\.glass)
+        surgeLock.unlock()
+        for glass in glasses {
+            if let window = glass.window,
+               window.frame.contains(location),
+               window.isVisible {
+                glass.surge()
             }
-            return nil
         }
     }
 

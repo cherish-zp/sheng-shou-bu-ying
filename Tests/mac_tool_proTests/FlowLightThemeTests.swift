@@ -289,3 +289,65 @@ extension FlowLightThemeTests {
                        "动画已在位时重复同步不得重挂（去抖）")
     }
 }
+
+// MARK: - 相位连续性（用户实证：星尘「切画面」= 动画重挂相位跳变）
+
+extension FlowLightThemeTests {
+
+    /// 重挂必须保相位：同 key 动画重挂时 beginTime 沿用旧相位（不得从 0 重播）。
+    /// 症状：layout/遮挡路径重挂 → 亮度/位置瞬跳 =「切画面」。
+    func test_reattach_preservesPhase() throws {
+        let layer = CALayer()
+        let old = CABasicAnimation(keyPath: "opacity")
+        old.fromValue = 0.18
+        old.toValue = 0.72
+        old.duration = 10
+        old.autoreverses = true
+        old.repeatCount = .infinity
+        let beginOffset: CFTimeInterval = 4.2   // 已播 4.2s
+        old.beginTime = CACurrentMediaTime() - beginOffset
+        layer.add(old, forKey: "starTwinkle")
+
+        // 引擎重挂（replace 语义）
+        let fresh = CABasicAnimation(keyPath: "opacity")
+        fresh.fromValue = 0.18
+        fresh.toValue = 0.72
+        fresh.duration = 10
+        fresh.autoreverses = true
+        fresh.repeatCount = .infinity
+        FlowingGlassView.reattachPreservingPhase(layer, key: "starTwinkle") { fresh }
+
+        let now = layer.convertTime(CACurrentMediaTime(), from: nil)
+        let newAnim = try XCTUnwrap(layer.animation(forKey: "starTwinkle"))
+        let elapsed = now - newAnim.beginTime
+        let cycle = 20.0
+        let expected = beginOffset.truncatingRemainder(dividingBy: cycle)
+        let delta = abs(elapsed.truncatingRemainder(dividingBy: cycle) - expected)
+        XCTAssertLessThan(min(delta, cycle - delta), 0.3,
+                          "重挂后相位必须连续（elapsed=\(elapsed), expected≈\(expected)）")
+    }
+
+    /// 鼠标监听不得吞事件（此前 return nil 吞掉 mouseMoved，悬停链路受损）。
+    func test_mouseMonitor_passesEventThrough() {
+        guard let event = NSEvent.mouseEvent(
+            with: .mouseMoved, location: NSPoint(x: 10, y: 10),
+            modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, clickCount: 0, pressure: 0) else {
+            return XCTFail("构造测试事件失败")
+        }
+        XCTAssertTrue(FlowingGlassView.shouldForwardMouseEvent(event),
+                      "鼠标移动事件必须放行（不得 return nil 吞掉）")
+    }
+
+    /// 涌动节流：连续 mouseMove 只计一次涌动（不反复重置衰减计时）。
+    func test_surge_throttled() {
+        let glass = FlowingGlassView(skin: .calm)
+        glass.frame = NSRect(x: 0, y: 0, width: 200, height: 150)
+        glass.syncPauseStateForTesting(forceVisible: true)
+        glass.surge()
+        let first = glass.surgeCountForTesting
+        glass.surge()   // 节流窗口内
+        XCTAssertEqual(glass.surgeCountForTesting - first, 0,
+                       "节流窗口内的重复涌动不得重复计数/重置衰减")
+    }
+}
