@@ -302,8 +302,11 @@ final class SkinThumbView: NSView {
             blobLayer.contentsGravity = .resize
             let d = blob.radius * 2 * maxDim
             blobLayer.bounds = CGRect(x: 0, y: 0, width: d, height: d * blob.squash)
-            blobLayer.position = CGPoint(x: bounds.width * blob.center.x,
-                                         y: bounds.height * blob.center.y)
+            // 静态位 = 锚点 + 轨道初始角采样（与引擎 t=0 帧一致）
+            let angle = CGFloat(blob.orbitPhase)
+            blobLayer.position = CGPoint(
+                x: bounds.width * (blob.center.x + blob.orbitRadius.x * cos(angle)),
+                y: bounds.height * (blob.center.y + blob.orbitRadius.y * sin(angle)))
             blobLayer.opacity = Float(blob.opacityRange.upperBound)
             layer?.addSublayer(blobLayer)
         }

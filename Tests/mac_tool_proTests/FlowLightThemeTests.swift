@@ -224,3 +224,68 @@ extension FlowLightThemeTests {
                                     "静谧与极光必须视觉可辨（像素距离 \(distance)，calm=\(calm) aurora=\(aurora)）")
     }
 }
+
+// MARK: - 流动感引擎契约（连续公转 + 悬停涌动）
+
+extension FlowLightThemeTests {
+
+    /// blob 位置动画必须是圆周轨道关键帧：采样到圆心距离恒定、覆盖全圆（非两点往返）。
+    func test_engine_blobPath_isCircularOrbit() {
+        let glass = FlowingGlassView(skin: .aurora)
+        glass.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        glass.layoutSubtreeIfNeeded()   // 触发 layout()：轨迹动画在尺寸就绪后挂载
+        let blob = glass.layer!.sublayers!.first {
+            ($0.value(forKey: "name") as? String) == "blob-0"
+        }!
+        let drift = blob.animation(forKey: "skinDrift") as? CAKeyframeAnimation
+        XCTAssertNotNil(drift, "blob 必须挂公转关键帧")
+        let values = (drift!.values as? [NSValue])?.compactMap { $0.pointValue } ?? []
+        XCTAssertGreaterThanOrEqual(values.count, 48, "轨道采样必须足够密（≥48）")
+        // 轨道 = 椭圆（官方语义 x/y 半轴不同）：归一化半径恒为 1（波动 <8%）
+        let cx = values.map(\.x).reduce(0, +) / CGFloat(values.count)
+        let cy = values.map(\.y).reduce(0, +) / CGFloat(values.count)
+        let rx = values.map { abs($0.x - cx) }.max() ?? 0
+        let ry = values.map { abs($0.y - cy) }.max() ?? 0
+        XCTAssertGreaterThan(rx, 5, "横向轨道振幅必须可见")
+        XCTAssertGreaterThan(ry, 3, "纵向轨道振幅必须可见")
+        let normSpread = values.map {
+            abs(hypot(($0.x - cx) / rx, ($0.y - cy) / ry) - 1)
+        }.max() ?? 0
+        XCTAssertLessThan(normSpread, 0.08, "轨道必须是规整椭圆（归一化波动 \(normSpread)）")
+        // 全圆覆盖：非闭合相邻步进总和 ≈ 2π（末样本不含，避免闭合步抵消）
+        var totalAngle: CGFloat = 0
+        for i in 0..<(values.count - 1) {
+            let a = values[i], b = values[i + 1]
+            var d = atan2(b.y - cy, b.x - cx) - atan2(a.y - cy, a.x - cx)
+            if d > .pi { d -= 2 * .pi }
+            if d < -.pi { d += 2 * .pi }
+            totalAngle += d
+        }
+        XCTAssertGreaterThan(abs(totalAngle), 2 * .pi * 0.9,
+                             "公转必须覆盖整圆（实际 \(abs(totalAngle) / .pi)π）")
+    }
+
+    /// 悬停涌动（官方文案「悬停时流光涌动」）：surge 提速后可恢复 1×。
+    func test_engine_surge_speedsUpAndRestores() {
+        let glass = FlowingGlassView(skin: .calm)
+        glass.frame = NSRect(x: 0, y: 0, width: 200, height: 150)
+        glass.syncPauseStateForTesting(forceVisible: true)
+        XCTAssertEqual(glass.containerSpeedForTesting, 1.0)
+        glass.surge()
+        XCTAssertGreaterThan(glass.containerSpeedForTesting, 1.3, "涌动必须提速")
+        glass.restoreSurge()
+        XCTAssertEqual(glass.containerSpeedForTesting, 1.0, "涌动后必须回到原速")
+    }
+
+    /// 遮挡事件去抖：可见态同步循环不得反复重挂流星动画（相位重置=抖动/呆板）。
+    func test_engine_occlusionChurn_doesNotReattachAnimations() {
+        let glass = FlowingGlassView(skin: .meteor)
+        glass.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        glass.syncPauseStateForTesting(forceVisible: true)
+        XCTAssertEqual(glass.decorationAttachCountForTesting, 1, "首次可见挂载一次")
+        glass.syncPauseStateForTesting(forceVisible: true)
+        glass.syncPauseStateForTesting(forceVisible: true)
+        XCTAssertEqual(glass.decorationAttachCountForTesting, 1,
+                       "动画已在位时重复同步不得重挂（去抖）")
+    }
+}

@@ -83,19 +83,20 @@ final class SkinBackdropPlanTests: XCTestCase {
         XCTAssertEqual(spec.fieldMask?.inner ?? 0, 0.40, "官方 field 遮罩黑区起点 40%")
         XCTAssertEqual(spec.vignette?.count ?? 0, 5, "官方暗角五段色标")
         let inField = spec.blobs.filter(\.inField).count
-        XCTAssertEqual(inField, 2, "青/珊瑚光斑归入 field（环境光晕在外）")
+        XCTAssertEqual(inField, 3, "三团流光归入 field（环境光晕在外）")
     }
 
-    /// 光斑缩放官方语义：有起点（cyan .92→1.17 / coral 1.1→.84）、透明度恒定。
+    /// 官方流场团语义：透明度恒定（着色器系数 0.42/0.40/0.20）、呼吸缩放轻微。
     func test_prismaticFlow_blobOfficialScale() {
-        let blobs = SkinThemeID.prismaticFlow.backdropSpec.blobs
-        let cyan = blobs[2], coral = blobs[3]
-        XCTAssertEqual(cyan.fromScale, 0.92)
-        XCTAssertEqual(cyan.toScale, 1.17)
-        XCTAssertEqual(coral.fromScale, 1.1)
-        XCTAssertEqual(coral.toScale, 0.84)
-        XCTAssertEqual(cyan.opacityRange.lowerBound, cyan.opacityRange.upperBound,
-                       "官方 cyan 透明度恒定 0.9")
+        let flow = SkinThemeID.prismaticFlow.backdropSpec.blobs.filter(\.isFlow)
+        XCTAssertEqual(flow.map(\.opacityRange.lowerBound), flow.map(\.opacityRange.upperBound),
+                       "官方流光透明度恒定（系数固定）")
+        XCTAssertEqual(flow.map(\.opacityRange.lowerBound), [0.42, 0.4, 0.2],
+                       "官方三团光强系数")
+        for blob in flow {
+            XCTAssertLessThanOrEqual(blob.toScale - blob.fromScale, 0.12,
+                                     "流光团呼吸轻微（涌动感来自公转而非缩放）")
+        }
     }
 
     /// 流星 1:1（官网 hero-meteor-flight）：6 条错峰流星（负相位），
@@ -187,5 +188,36 @@ final class SkinBackdropPlanTests: XCTestCase {
         let defaults = isolatedDefaults()
         defaults.set("not json at all", forKey: SkinStore.defaultsKey)
         XCTAssertEqual(SkinStore.load(defaults: defaults), SkinPreference.default)
+    }
+}
+
+// MARK: - 流动感（用户实证「呆板」回归：钟摆往返 → 官方连续公转语言）
+
+extension SkinBackdropPlanTests {
+
+    /// 官方流场着色器（fg.vkr.me WebGL flow）1:1：三团流光绕面板中心连续公转，
+    /// 周期 28/36/44s、方向 +/+/-（永不回头），screen 加色混合。
+    func test_prismaticFlow_flowBlobs_orbitalOfficial() {
+        let blobs = SkinThemeID.prismaticFlow.backdropSpec.blobs.filter(\.isFlow)
+        XCTAssertEqual(blobs.count, 3, "官方三团流光")
+        XCTAssertEqual(blobs.map(\.orbitPeriod), [28, 36, 44], "官方公转周期")
+        XCTAssertEqual(blobs.map(\.orbitDirection), [1, 1, -1], "前两团正向、第三团反向")
+        XCTAssertTrue(blobs.allSatisfy(\.blendScreen), "官方 screen 加色混合")
+        XCTAssertGreaterThan(blobs[0].squash, 1.3, "官方流光为纵向拉长椭圆")
+    }
+
+    /// 全皮肤运动语言：公转周期在活泼区间（≤30s 面板尺度），方向必须混搭（不成齐步走）。
+    func test_specs_allBlobs_orbitalSane() {
+        for skin in SkinThemeID.allCases {
+            for blob in skin.backdropSpec.blobs where blob.orbitPeriod > 0 {
+                XCTAssertGreaterThanOrEqual(blob.orbitPeriod, 6, "\(skin) 公转过快")
+                XCTAssertLessThanOrEqual(blob.orbitPeriod, 45, "\(skin) 公转过慢（呆板）")
+                XCTAssertLessThanOrEqual(abs(blob.orbitRadius.x), 0.35, "\(skin) 轨道过大")
+                XCTAssertLessThanOrEqual(abs(blob.orbitRadius.y), 0.35, "\(skin) 轨道过大")
+            }
+            let directions = Set(skin.backdropSpec.blobs
+                .filter { $0.orbitPeriod > 0 }.map(\.orbitDirection))
+            XCTAssertLessThanOrEqual(directions.count, 2)
+        }
     }
 }

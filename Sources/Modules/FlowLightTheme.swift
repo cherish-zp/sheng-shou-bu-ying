@@ -38,7 +38,24 @@ public final class FlowingGlassView: NSView {
     private var paletteTimer: Timer?
     private var paletteIndex = 0
     private var occlusionObserver: NSObjectProtocol?
+    private var surgeWorkItem: DispatchWorkItem?
+    private var speedBeforeSurge: Float = 1
+    /// 动画挂载时的尺寸（blob/环/流星轨迹依赖 bounds，尺寸变化必须重挂）
+    private var attachedBounds: CGSize = .zero
     private let reduceMotion: Bool
+
+    // MARK: 悬停涌动（官方文案「悬停时流光涌动」）：共享鼠标监听驱动全部活玻璃
+    private static let surgeLock = NSLock()
+    private static var liveGlasses: [WeakGlassBox] = []
+    private static var mouseMonitor: Any?
+
+    private struct WeakGlassBox {
+        weak var glass: FlowingGlassView?
+    }
+
+    /// 涌动强度与回落（官方：掠过时流光加速，随后衰减回原速）。
+    private static let surgeIntensity: Float = 1.6
+    private static let surgeDecay: TimeInterval = 0.9
 
     public init(skin: SkinThemeID = SkinStore.shared.currentSkin,
                 reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
@@ -50,6 +67,7 @@ public final class FlowingGlassView: NSView {
         container.addSublayer(baseGradient)
         rebuild()
         installObservers()
+        Self.registerLiveGlass(self)
     }
 
     required init?(coder: NSCoder) {
@@ -62,6 +80,11 @@ public final class FlowingGlassView: NSView {
         }
         NotificationCenter.default.removeObserver(self, name: SkinStore.skinDidChange, object: nil)
         paletteTimer?.invalidate()
+        Self.surgeLock.lock()
+        Self.liveGlasses.removeAll { $0.glass === nil || $0.glass === self }
+        let empty = Self.liveGlasses.isEmpty
+        Self.surgeLock.unlock()
+        if empty { Self.teardownSharedMonitor() }
     }
 
     // MARK: - 换肤与生命周期
@@ -103,6 +126,15 @@ public final class FlowingGlassView: NSView {
     public override func layout() {
         super.layout()
         layoutLayers()
+        // 轨迹动画的绝对坐标依赖 bounds：创建时视图常为零尺寸，
+        // 尺寸就绪/变化后必须重挂（否则光斑钉在原点=呆板根因之一）
+        if bounds.width > 0, bounds.size != attachedBounds, !reduceMotion {
+            attachedBounds = bounds.size
+            attachBlobAnimations(spec: skin.backdropSpec)
+            attachRingAnimations(spec: skin.backdropSpec)
+            attachMeteorAnimations()
+            attachStarAnimations()
+        }
     }
 
     // MARK: - 渲染
@@ -149,6 +181,9 @@ public final class FlowingGlassView: NSView {
             blobLayer.contents = SkinBackdropImageFactory.radialImage(
                 inner: blob.innerColor, mid: blob.midColor, midLocation: blob.midLocation)
             blobLayer.contentsGravity = .resize
+            if blob.blendScreen {
+                blobLayer.compositingFilter = "screenBlendMode"   // 官方 screen 加色
+            }
             blobLayer.name = "blob-\(index)"
             (blob.inField ? fieldContainer ?? container : container).addSublayer(blobLayer)
             blobLayers.append(blobLayer)
@@ -189,10 +224,10 @@ public final class FlowingGlassView: NSView {
             vignetteLayer = nil
         }
 
-        if !reduceMotion {
+        if !reduceMotion, bounds.width > 0 {
+            attachedBounds = bounds.size
             attachBlobAnimations(spec: spec)
             attachRingAnimations(spec: spec)
-            schedulePaletteRotation(spec: spec)
         }
         layoutLayers()
         syncPauseState()
@@ -355,24 +390,36 @@ public final class FlowingGlassView: NSView {
 
     // MARK: - 动画编排（官方语言：ease-in-out alternate + 负相位）
 
-    /// blob 动画：位置 A→B 往返 + 缩放 1→toScale 往返 + 透明度呼吸 + 摇摆。
+    /// blob 动画（官方流场语言）：**绕轨道中心连续公转**（永不回头）+
+    /// 呼吸缩放往返 + 透明度呼吸 + 摇摆。公转 = 72 采样整圆关键帧线性循环。
     private func attachBlobAnimations(spec: SkinBackdropSpec) {
         let bounds = self.bounds
         let now = CACurrentMediaTime()
         for (index, blob) in spec.blobs.enumerated() where index < blobLayers.count {
             let blobLayer = blobLayers[index]
-            let from = point(for: blob.center, in: bounds)
-            let to = point(for: blob.toCenter, in: bounds)
 
-            let drift = CABasicAnimation(keyPath: "position")
-            drift.fromValue = NSValue(point: from)
-            drift.toValue = NSValue(point: to)
-            drift.duration = blob.period
-            drift.autoreverses = true
-            drift.repeatCount = .infinity
-            drift.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            drift.beginTime = now - blob.phase
-            blobLayer.add(drift, forKey: "skinDrift")
+            // 公转：圆周采样（官方 flow()：椭圆光斑绕画布中心转过 angle）
+            if blob.orbitPeriod > 0, blob.orbitRadius != .zero {
+                let orbitCenter = point(for: blob.center, in: bounds)
+                let samples = 72
+                var positions: [NSValue] = []
+                let baseAngle = CGFloat(blob.orbitPhase)
+                let direction = blob.orbitDirection >= 0 ? 1.0 : -1.0
+                for step in 0..<samples {
+                    let t = CGFloat(step) / CGFloat(samples)
+                    let angle = baseAngle + direction * t * 2 * .pi
+                    positions.append(NSValue(point: CGPoint(
+                        x: orbitCenter.x + bounds.width * blob.orbitRadius.x * cos(angle),
+                        y: orbitCenter.y + bounds.height * blob.orbitRadius.y * sin(angle))))
+                }
+                let orbit = CAKeyframeAnimation(keyPath: "position")
+                orbit.values = positions
+                orbit.duration = blob.orbitPeriod
+                orbit.repeatCount = .infinity
+                orbit.calculationMode = .linear
+                orbit.beginTime = now - blob.phase
+                blobLayer.add(orbit, forKey: "skinDrift")
+            }
 
             let scale = CABasicAnimation(keyPath: "transform.scale")
             scale.fromValue = blob.fromScale
@@ -590,14 +637,111 @@ public final class FlowingGlassView: NSView {
         CATransaction.commit()
     }
 
+    // MARK: - 悬停涌动（官方「悬停时流光涌动」）
+
+    /// 鼠标掠过面板时流光加速，随后衰减回原速（可重入，连续掠过刷新计时）。
+    public func surge() {
+        guard !reduceMotion else { return }
+        surgeWorkItem?.cancel()
+        if container.speed != Self.surgeIntensity {
+            speedBeforeSurge = container.speed   // 涌动前状态（可能为暂停 0）
+        }
+        container.speed = Self.surgeIntensity
+        let restore = DispatchWorkItem { [weak self] in
+            self?.restoreSurge()
+        }
+        surgeWorkItem = restore
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.surgeDecay, execute: restore)
+    }
+
+    /// 回到涌动前的速度（暂停态保持暂停）。
+    public func restoreSurge() {
+        surgeWorkItem?.cancel()
+        surgeWorkItem = nil
+        container.speed = speedBeforeSurge
+    }
+
+    /// 测试钩子：当前容器速度。
+    var containerSpeedForTesting: Float { container.speed }
+
+    /// 测试钩子：装饰动画挂载次数（遮挡去抖断言用）。
+    private(set) var decorationAttachCountForTesting = 0
+
+    /// 测试钩子：手动触发遮挡同步（无窗口环境下强制走可见分支）。
+    func syncPauseStateForTesting(forceVisible: Bool = false) {
+        if forceVisible {
+            resumeAnimations()
+            let meteorsAttached = decorationLayers.contains {
+                ($0.name ?? "").hasPrefix("meteor-") && $0.animation(forKey: "meteorSweep") != nil
+            }
+            if !meteorsAttached {
+                attachMeteorAnimations()
+                decorationAttachCountForTesting += 1
+            }
+            let starsAttached = decorationLayers.contains {
+                ($0.name ?? "").hasPrefix("star-") && $0.animation(forKey: "starTwinkle") != nil
+            }
+            if !starsAttached {
+                attachStarAnimations()
+            }
+        } else {
+            syncPauseState()
+        }
+    }
+
+    private static func registerLiveGlass(_ glass: FlowingGlassView) {
+        surgeLock.lock()
+        liveGlasses.append(WeakGlassBox(glass: glass))
+        let needMonitor = mouseMonitor == nil
+        surgeLock.unlock()
+        guard needMonitor else { return }
+        // 单一共享监听：鼠标在本 app 窗口内移动 → 该窗口下的玻璃涌动
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { _ in
+            let location = NSEvent.mouseLocation
+            surgeLock.lock()
+            let glasses = liveGlasses.compactMap(\.glass)
+            surgeLock.unlock()
+            for glass in glasses {
+                if let window = glass.window,
+                   window.frame.contains(location),
+                   window.isVisible {
+                    glass.surge()
+                }
+            }
+            return nil
+        }
+    }
+
+    private static func teardownSharedMonitor() {
+        surgeLock.lock()
+        if let monitor = mouseMonitor {
+            NSEvent.removeMonitor(monitor)
+            mouseMonitor = nil
+        }
+        liveGlasses.removeAll()
+        surgeLock.unlock()
+    }
+
     // MARK: - 暂停/恢复（浮引 layer.speed 同款技巧）
 
     private func syncPauseState() {
         let visible = window?.occlusionState.contains(.visible) ?? false
         if visible && !reduceMotion {
             resumeAnimations()
-            attachMeteorAnimations()
-            attachStarAnimations()
+            // 去抖：动画已在位则不重挂（反复重挂会重置相位=抖动/呆板感）
+            let meteorsAttached = decorationLayers.contains {
+                ($0.name ?? "").hasPrefix("meteor-") && $0.animation(forKey: "meteorSweep") != nil
+            }
+            if !meteorsAttached {
+                attachMeteorAnimations()
+                decorationAttachCountForTesting += 1
+            }
+            let starsAttached = decorationLayers.contains {
+                ($0.name ?? "").hasPrefix("star-") && $0.animation(forKey: "starTwinkle") != nil
+            }
+            if !starsAttached {
+                attachStarAnimations()
+            }
             schedulePaletteRotation(spec: skin.backdropSpec)
         } else {
             pauseAnimations()
