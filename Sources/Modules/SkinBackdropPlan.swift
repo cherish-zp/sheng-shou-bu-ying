@@ -149,21 +149,24 @@ public struct SkinMeteorStreak: Equatable {
     }
 }
 
-/// 闪烁星尘：官方「暖白点 + 白/紫双层辉光」，opacity 呼吸 + 微漂移。
+/// 闪烁星尘（真实星空语言，canvas starfield 成熟算法移植）：
+/// 每颗星沿 travel 方向**匀速单向穿越全画布**（不往返——钟摆即「跳」），
+/// 起终点均在画布外（回绕跳变不可见）；进入点/时长 per-star 互不相同
+/// （视差分层），闪烁（opacity 呼吸）独立于移动。
 public struct SkinStarField: Equatable {
     public let count: Int
     public let color: NSColor
     /// 辉光色（官方紫晕 #a894ff）。
     public let glowColor: NSColor
-    /// 单星闪烁周期范围（秒）。
+    /// 穿越时长范围（秒，per-star 在此区间分层——视差）。
     public let durationRange: ClosedRange<Double>
-    /// 漂移幅度（相对面板）。
-    public let drift: CGPoint
+    /// 穿越向量（相对面板；量级 ≥1.2 画布——流过整个背景）。
+    public let travel: CGPoint
 
     public init(count: Int, color: NSColor, glowColor: NSColor,
-                durationRange: ClosedRange<Double>, drift: CGPoint) {
+                durationRange: ClosedRange<Double>, travel: CGPoint) {
         self.count = count; self.color = color; self.glowColor = glowColor
-        self.durationRange = durationRange; self.drift = drift
+        self.durationRange = durationRange; self.travel = travel
     }
 }
 
@@ -487,7 +490,8 @@ public extension SkinThemeID {
                     count: 20,
                     color: NSColor(srgbRed: 0.96, green: 0.95, blue: 1.0, alpha: 0.9),
                     glowColor: NSColor(srgbRed: 0.66, green: 0.58, blue: 1.0, alpha: 0.35),
-                    durationRange: 8...11.5, drift: CGPoint(x: 0.02, y: 0.03))),
+                    durationRange: 30...85,
+                    travel: CGPoint(x: -1.35, y: -0.95))),   // 向左下缓缓流过整个画布
                 rotatingPalettes: nil)
 
         case .meteor:

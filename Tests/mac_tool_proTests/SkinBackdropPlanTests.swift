@@ -122,7 +122,7 @@ final class SkinBackdropPlanTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(field.count, 12)
         XCTAssertGreaterThan(field.glowColor.alphaComponent, 0.1, "星点必须带辉光（紫晕）")
-        XCTAssertEqual(field.durationRange.lowerBound, 8, "官方单星周期下限 8s")
+        // 穿越语义（真实星空）由 test_stardust_travel_sweepAcrossCanvas 覆盖
     }
 
     // MARK: - 选择与随机（浮引语义：枚举含 random + 随机池）
@@ -260,5 +260,27 @@ extension SkinBackdropPlanTests {
             XCTAssertGreaterThan(first!.phase, 0,
                 "\(skin.rawValue) 首光斑初相为 0：打开瞬间从静止起步（须已在途中）")
         }
+    }
+}
+
+// MARK: - 星尘穿越语义（用户验收：像真实星空——恒定匀速穿越全画布、
+// 每颗星进入点不同、出画后新位置重生、绝不钟摆往返/原地跳）
+
+extension SkinBackdropPlanTests {
+
+    /// travel 穿越向量必须非零且量级足够（穿越全画布，非原地微漂）。
+    func test_stardust_travel_sweepAcrossCanvas() {
+        guard case .stars(let field) = SkinThemeID.stardust.backdropSpec.decoration else {
+            return XCTFail("星尘必须有星点装饰")
+        }
+        let magnitude = hypot(field.travel.x, field.travel.y)
+        XCTAssertGreaterThanOrEqual(magnitude, 1.2,
+            "穿越位移必须 ≥1.2 画布（实际 \(magnitude)）——缓缓流过整个背景")
+        XCTAssertGreaterThanOrEqual(field.durationRange.lowerBound, 25,
+            "穿越时长下限 ≥25s（缓缓）")
+        XCTAssertLessThanOrEqual(field.durationRange.upperBound, 120,
+            "穿越时长上限 ≤120s（视差分层）")
+        XCTAssertGreaterThan(field.durationRange.upperBound - field.durationRange.lowerBound, 10,
+            "时长必须分层（视差：近星快远星慢）")
     }
 }

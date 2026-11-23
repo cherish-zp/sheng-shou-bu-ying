@@ -380,3 +380,68 @@ extension FlowLightThemeTests {
         window.orderOut(nil)
     }
 }
+
+// MARK: - 星尘穿越引擎契约（真实星空语言）
+
+extension FlowLightThemeTests {
+
+    /// 星点位置动画 = 单向匀速穿越：linear、无 autoreverse（钟摆=跳掉感根源）、
+    /// 首末点均在画布边界外（回绕跳变不可见）。
+    func test_starPath_oneWayLinearSweep_exitsCanvas() throws {
+        let thumb = FlowingGlassView(skin: .stardust)
+        thumb.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        thumb.layoutSubtreeIfNeeded()
+
+        var checked = 0
+        func walk(_ layer: CALayer) {
+            guard let name = layer.value(forKey: "name") as? String, name.hasPrefix("star-") else {
+                layer.sublayers?.forEach(walk); return
+            }
+            let sweep = layer.animation(forKey: "starSweep") as? CAKeyframeAnimation
+            XCTAssertNotNil(sweep, "星点必须挂穿越动画（starSweep）")
+            guard let sweep else { return }
+            XCTAssertFalse(sweep.autoreverses, "穿越不得往返（autoreverses=true=钟摆跳）")
+            XCTAssertEqual(sweep.calculationMode, .linear, "穿越必须匀速（非 ease 钟摆）")
+            let values = (sweep.values as? [NSValue])?.compactMap { $0.pointValue } ?? []
+            XCTAssertGreaterThanOrEqual(values.count, 2)
+            if let first = values.first, let last = values.last {
+                let bounds = thumb.bounds
+                // 判定：起终点必须在画布矩形外（回绕跳变发生在画布外=不可见）
+                let inside = { (p: CGPoint) in bounds.contains(p) }
+                XCTAssertFalse(inside(first) || inside(last),
+                    "首末点必须在画布矩形外（first=\(first) last=\(last) bounds=\(bounds)）——回绕跳变不可见")
+            }
+            // 每颗星时长分层（视差）
+            XCTAssertGreaterThanOrEqual(sweep.duration, 25, "穿越时长须 ≥25s")
+            XCTAssertLessThanOrEqual(sweep.duration, 120, "穿越时长须 ≤120s")
+            checked += 1
+            layer.sublayers?.forEach(walk)
+        }
+        walk(thumb.layer!)
+        XCTAssertGreaterThanOrEqual(checked, 12, "应校验大部分星点（实际 \(checked)）")
+    }
+
+    /// 每颗星进入点互不相同（用户验收「从头来的位置都是不一样的」）。
+    func test_starPath_entryPointsDistinct() throws {
+        let thumb = FlowingGlassView(skin: .stardust)
+        thumb.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        thumb.layoutSubtreeIfNeeded()
+
+        var entries: Set<String> = []
+        var durations: Set<Double> = []
+        func walk(_ layer: CALayer) {
+            guard let name = layer.value(forKey: "name") as? String, name.hasPrefix("star-") else {
+                layer.sublayers?.forEach(walk); return
+            }
+            if let sweep = layer.animation(forKey: "starSweep") as? CAKeyframeAnimation,
+               let values = sweep.values as? [NSValue], let first = values.first?.pointValue {
+                entries.insert(String(format: "%.0f,%.0f", first.x, first.y))
+                durations.insert(sweep.duration)
+            }
+            layer.sublayers?.forEach(walk)
+        }
+        walk(thumb.layer!)
+        XCTAssertGreaterThan(entries.count, 12, "进入点必须互不相同（实际 \(entries.count) 个）")
+        XCTAssertGreaterThan(durations.count, 3, "穿越时长必须分层（视差）")
+    }
+}

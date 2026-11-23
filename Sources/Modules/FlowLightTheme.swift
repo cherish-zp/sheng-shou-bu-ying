@@ -639,43 +639,55 @@ public final class FlowingGlassView: NSView {
         }
     }
 
-    /// 星尘动画：透明度呼吸（官方 .18→.72）+ 微漂移，per-star 时长错相。
+    /// 星尘动画（真实星空）：**单向匀速穿越**——每颗星从画布边缘外各自的
+    /// 进入点匀速流到对侧外出（canvas starfield reset 模式：出界重生、
+    /// 回绕发生在画布外不可见），时长 per-star 分层（视差）；
+    /// 闪烁（opacity 呼吸）独立于移动；进入点 per-index 互不相同。
     private func attachStarAnimations() {
         guard case .stars(let field) = skin.backdropSpec.decoration else { return }
         let bounds = self.bounds
         let now = CACurrentMediaTime()
+        let travelLength = hypot(field.travel.x, field.travel.y)
+        guard travelLength > 0.01, bounds.width > 0 else { return }
+        // 单位方向 × 穿越全程 = 画布对角线 × 2：散点任意位置时起终点都必然出画布
+        let sweepLength = hypot(bounds.width, bounds.height) * 2
+        let sweepX = field.travel.x / travelLength * sweepLength
+        let sweepY = field.travel.y / travelLength * sweepLength
         for layer in decorationLayers where (layer.name ?? "").hasPrefix("star-") {
             let index = Int(layer.name!.dropFirst("star-".count)) ?? 0
+            // 视差：时长分层 + per-star 错相
             let duration = field.durationRange.lowerBound
-                + Double(index % 5) * (field.durationRange.upperBound - field.durationRange.lowerBound) / 5
+                + Double(index % 7) * (field.durationRange.upperBound - field.durationRange.lowerBound) / 7
+            let offset = Double(index % 11) * duration / 11
 
+            // 进入点：黄金比例散点沿 travel 反向退到画布外（互不相同）
+            if let anchor = layer.value(forKey: "skinAnchor") as? NSValue {
+                let p = anchor.pointValue
+                let entry = CGPoint(x: bounds.width * CGFloat(p.x) - sweepX * 0.5,
+                                    y: bounds.height * CGFloat(p.y) - sweepY * 0.5)
+                let path = CAKeyframeAnimation(keyPath: "position")
+                path.values = [NSValue(point: entry),
+                               NSValue(point: CGPoint(x: entry.x + sweepX, y: entry.y + sweepY))]
+                path.duration = duration
+                path.repeatCount = .infinity
+                path.calculationMode = .linear            // 匀速（真实星空视差，非 ease 钟摆）
+                path.autoreverses = false                 // 单向穿越
+                path.beginTime = now - offset             // 负相位：呼出时已在途中
+                Self.reattachPreservingPhase(layer, key: "starSweep",
+                                             initialBeginTime: path.beginTime) { path }
+            }
+
+            // 闪烁：独立 opacity 呼吸（透明度与移动解耦）
             let twinkle = CABasicAnimation(keyPath: "opacity")
             twinkle.fromValue = 0.18
             twinkle.toValue = 0.72
-            twinkle.duration = duration
+            twinkle.duration = duration / 8
             twinkle.autoreverses = true
             twinkle.repeatCount = .infinity
             twinkle.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            twinkle.beginTime = now - Double(index % 7) * 1.1   // 官方错相 delay 0-6.1s
+            twinkle.beginTime = now - Double(index % 7) * 1.1
             Self.reattachPreservingPhase(layer, key: "starTwinkle",
                                          initialBeginTime: twinkle.beginTime) { twinkle }
-
-            if let anchor = layer.value(forKey: "skinAnchor") as? NSValue {
-                let p = anchor.pointValue
-                let base = CGPoint(x: bounds.width * CGFloat(p.x), y: bounds.height * CGFloat(p.y))
-                let drift = CABasicAnimation(keyPath: "position")
-                drift.fromValue = NSValue(point: base)
-                drift.toValue = NSValue(point: CGPoint(
-                    x: base.x + bounds.width * field.drift.x,
-                    y: base.y + bounds.height * field.drift.y))
-                drift.duration = duration * 1.4
-                drift.autoreverses = true
-                drift.repeatCount = .infinity
-                drift.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                drift.beginTime = now - Double(index % 7) * 1.1
-                Self.reattachPreservingPhase(layer, key: "starDrift",
-                                             initialBeginTime: drift.beginTime) { drift }
-            }
         }
     }
 
