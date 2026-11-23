@@ -495,10 +495,10 @@ public extension SkinThemeID {
             return SkinBackdropSpec(
                 baseColors: [NSColor(srgbRed: 0.02, green: 0.024, blue: 0.04, alpha: 1),
                              NSColor(srgbRed: 0.045, green: 0.052, blue: 0.09, alpha: 1)],
-                blobs: [SkinBlob(innerColor: NSColor(srgbRed: 0.3, green: 0.36, blue: 0.65, alpha: 0.2),
+                blobs: [SkinBlob(innerColor: NSColor(srgbRed: 0.3, green: 0.36, blue: 0.65, alpha: 0.32),
                                  center: CGPoint(x: 0.6, y: 0.6),
-                                 orbitRadius: CGPoint(x: 0.07, y: 0.05), orbitPeriod: 20,
-                                 orbitPhase: 2.4, radius: 0.5, toScale: 1.1, period: 18,
+                                 orbitRadius: CGPoint(x: 0.1, y: 0.07), orbitPeriod: 14,
+                                 orbitPhase: 2.4, radius: 0.5, toScale: 1.12, period: 18,
                                  phase: 5, opacityRange: 0.5...0.8)],
                 rings: [],
                 decoration: .meteors([

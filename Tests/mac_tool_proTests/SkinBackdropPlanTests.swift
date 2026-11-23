@@ -221,3 +221,44 @@ extension SkinBackdropPlanTests {
         }
     }
 }
+
+// MARK: - 验收标准：「打开后，背景色彩缓缓流动」（用户定案）
+
+extension SkinBackdropPlanTests {
+
+    /// 5 秒合成变化速率 = Σ(公转位移 × 透明度)，占面板比例。
+    /// 下限 0.02：人眼可感知（太低 = 打开后看不出在流 = 呆板）；
+    /// 上限 0.5：缓缓（太快太狂 = 廉价动感）。
+    private func flowRate(_ spec: SkinBackdropSpec, window: Double = 5) -> Double {
+        spec.blobs.reduce(0) { sum, blob in
+            guard blob.orbitPeriod > 0 else { return sum }
+            let theta = 2 * .pi * window / blob.orbitPeriod
+            let rMean = (blob.orbitRadius.x + blob.orbitRadius.y) / 2
+            let displacement = 2 * rMean * sin(theta / 2)
+            return sum + displacement * Double(blob.innerColor.alphaComponent)
+        }
+    }
+
+    func test_flowRate_perceptibleButGentle_allSkins() {
+        for skin in SkinThemeID.allCases {
+            let rate = flowRate(skin.backdropSpec)
+            XCTAssertGreaterThanOrEqual(rate, 0.02,
+                "\(skin.rawValue) 打开后流动不可感知（rate=\(String(format: "%.3f", rate))）——必须缓缓流动")
+            XCTAssertLessThanOrEqual(rate, 0.5,
+                "\(skin.rawValue) 流动过快（rate=\(String(format: "%.3f", rate))）——须缓缓")
+        }
+    }
+
+    /// 「打开后」立即在流：每皮肤首个主光斑必须带非零初相（负 delay，
+    /// 呼出那一刻动画已在途中，不得从静止开场）。
+    func test_flow_startsImmediatelyOnOpen() {
+        for skin in SkinThemeID.allCases {
+            let first = skin.backdropSpec.blobs.first
+            XCTAssertNotNil(first)
+            let hasMotion = first!.orbitPeriod > 0 || first!.period > 0
+            XCTAssertTrue(hasMotion, "\(skin.rawValue) 首光斑完全静止")
+            XCTAssertGreaterThan(first!.phase, 0,
+                "\(skin.rawValue) 首光斑初相为 0：打开瞬间从静止起步（须已在途中）")
+        }
+    }
+}
