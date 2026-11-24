@@ -176,7 +176,9 @@ public struct SkinStarField: Equatable {
 
 public enum SkinDecoration: Equatable {
     case none
-    case grid(lineColor: NSColor, spacing: CGFloat)
+    /// 霓虹网格：scrollPeriod = 网格匀速平移一个间距的周期（秒，synthwave
+    /// 无缝回绕——均匀图案平移一个间距后图案重合，回绕不可见）
+    case grid(lineColor: NSColor, spacing: CGFloat, scrollPeriod: Double)
     case stars(SkinStarField)
     case meteors([SkinMeteorStreak])
 }
@@ -507,7 +509,7 @@ public extension SkinThemeID {
                 ],
                 rings: [],
                 decoration: .grid(lineColor: NSColor(srgbRed: 0.55, green: 0.42, blue: 1.0, alpha: 0.30),
-                                  spacing: 0.07),
+                                  spacing: 0.07, scrollPeriod: 5.0),
                 rotatingPalettes: nil)
 
         case .stardust:

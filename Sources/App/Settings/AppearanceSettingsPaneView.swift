@@ -349,7 +349,7 @@ final class SkinThumbView: NSView {
 
         // 装饰层静态示意
         switch spec.decoration {
-        case .grid(let color, let spacing):
+        case .grid(let color, let spacing, _):
             let grid = CAShapeLayer()
             grid.strokeColor = color.cgColor
             grid.fillColor = NSColor.clear.cgColor

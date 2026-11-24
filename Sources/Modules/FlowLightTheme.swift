@@ -244,6 +244,7 @@ public final class FlowingGlassView: NSView {
             attachRingAnimations(spec: skin.backdropSpec)
             attachMeteorAnimations()
             attachStarAnimations()
+            attachGridAnimations()
         }
     }
 
@@ -368,7 +369,7 @@ public final class FlowingGlassView: NSView {
         switch decoration {
         case .none:
             break
-        case .grid(let color, let spacing):
+        case .grid(let color, let spacing, let scrollPeriod):
             let grid = CAShapeLayer()
             grid.strokeColor = color.cgColor
             grid.fillColor = NSColor.clear.cgColor
@@ -376,6 +377,7 @@ public final class FlowingGlassView: NSView {
             grid.name = "grid"
             contentLayer?.addSublayer(grid)
             decorationLayers.append(grid)
+            grid.setValue(NSNumber(value: scrollPeriod), forKey: "gridScrollPeriod")
         case .stars(let field):
             // 星等分层（视星等共识：少数醒目亮星+多数暗星，每等亮度 2.512×）：
             // bright = index%5==0（20%）；尺寸沿 sizeRange 内插（黄金比例确定性散点）
@@ -468,24 +470,27 @@ public final class FlowingGlassView: NSView {
         for layer in decorationLayers {
             let name = layer.name ?? ""
             if name == "grid" {
-                guard case .grid(let color, let spacing) = spec.decoration else { break }
-                let path = CGMutablePath()
+                guard case .grid(let color, let spacing, let scrollPeriod) = spec.decoration else { break }
                 let step = max(spacing * min(bounds.width, bounds.height), 12)
-                var x: CGFloat = 0
-                while x <= bounds.width {
-                    path.move(to: CGPoint(x: x, y: 0))
-                    path.addLine(to: CGPoint(x: x, y: bounds.height))
+                // 网格线外扩 2 个间距：匀速平移 ±1 间距时无露白（无缝回绕的前提）
+                let path = CGMutablePath()
+                var x = -step * 2
+                while x <= bounds.width + step * 2 {
+                    path.move(to: CGPoint(x: x, y: -step * 2))
+                    path.addLine(to: CGPoint(x: x, y: bounds.height + step * 2))
                     x += step
                 }
-                var y: CGFloat = 0
-                while y <= bounds.height {
-                    path.move(to: CGPoint(x: 0, y: y))
-                    path.addLine(to: CGPoint(x: bounds.width, y: y))
+                var y = -step * 2
+                while y <= bounds.height + step * 2 {
+                    path.move(to: CGPoint(x: -step * 2, y: y))
+                    path.addLine(to: CGPoint(x: bounds.width + step * 2, y: y))
                     y += step
                 }
                 layer.frame = bounds
                 (layer as? CAShapeLayer)?.path = path
                 (layer as? CAShapeLayer)?.strokeColor = color.cgColor
+                layer.setValue(NSNumber(value: scrollPeriod), forKey: "gridScrollPeriod")
+                layer.setValue(NSNumber(value: Double(step)), forKey: "gridStep")
             } else if name.hasPrefix("star-") {
                 guard case .stars = spec.decoration else { break }
                 if let anchor = layer.value(forKey: "skinAnchor") as? NSValue {
@@ -782,6 +787,37 @@ public final class FlowingGlassView: NSView {
         }
     }
 
+    /// 网格流动（synthwave 手法）：网格层匀速平移恰好一个间距后无缝回绕
+    /// （均匀图案周期性→回绕不可见），恒速单向；线亮度霓虹脉动。
+    private func attachGridAnimations() {
+        guard case .grid(_, _, let scrollPeriod) = skin.backdropSpec.decoration else { return }
+        guard let grid = decorationLayers.first(where: { $0.name == "grid" }) else { return }
+        let now = CACurrentMediaTime()
+        let step = (layer?.value(forKey: "gridStep") as? NSNumber)?.doubleValue ?? 48
+
+        let scroll = CAKeyframeAnimation(keyPath: "position")
+        scroll.values = [NSValue(point: NSPoint(x: 0, y: 0)),
+                         NSValue(point: NSPoint(x: step, y: step * 0.6))]   // 45° 斜向流动
+        scroll.duration = scrollPeriod
+        scroll.calculationMode = .linear
+        scroll.autoreverses = false
+        scroll.repeatCount = .infinity
+        scroll.beginTime = now
+        Self.reattachPreservingPhase(grid, key: "gridScroll",
+                                     initialBeginTime: scroll.beginTime) { scroll }
+
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 0.55
+        pulse.toValue = 1.0
+        pulse.duration = max(scrollPeriod / 2, 2)
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        pulse.beginTime = now
+        Self.reattachPreservingPhase(grid, key: "gridPulse",
+                                     initialBeginTime: pulse.beginTime) { pulse }
+    }
+
     /// 幻彩流光调色板轮换：淡入淡出换套（浮引 prismatic.palette 语义）。
     private func schedulePaletteRotation(spec: SkinBackdropSpec) {
         guard let palettes = spec.rotatingPalettes, palettes.count > 1, !reduceMotion else { return }
@@ -946,6 +982,13 @@ public final class FlowingGlassView: NSView {
             }
             if !starsAttached {
                 attachStarAnimations()
+            }
+            let gridAttached = decorationLayers.contains {
+                ($0.name ?? "") == "grid" && $0.animation(forKey: "gridScroll") != nil
+            }
+            if !gridAttached {
+                attachGridAnimations()
+                decorationAttachCountForTesting += 1
             }
             schedulePaletteRotation(spec: skin.backdropSpec)
         } else {

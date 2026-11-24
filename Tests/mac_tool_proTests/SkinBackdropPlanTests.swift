@@ -345,3 +345,20 @@ extension SkinBackdropPlanTests {
             "主丝带 blob 必须足够不透明（与底形成对比）")
     }
 }
+
+// MARK: - 网格流动（用户验收：网格背景要有流动性——网格线匀速平移
+// 一个间距后无缝回绕（synthwave 网格标准手法），亮度霓虹脉动）
+
+extension SkinBackdropPlanTests {
+
+    /// 网格流动规格：scrollPeriod 必须存在且在「明显流动」区间（3-8s 一个间距）。
+    func test_grid_flowSpec_scrollPeriod() {
+        guard case .grid(let color, let spacing, let scrollPeriod) = SkinThemeID.grid.backdropSpec.decoration else {
+            return XCTFail("网格皮肤必须有网格装饰")
+        }
+        XCTAssertGreaterThan(color.alphaComponent, 0.15, "网格线必须可见")
+        XCTAssertGreaterThanOrEqual(scrollPeriod, 3, "流动周期 ≥3s（一个间距的滑行时间）")
+        XCTAssertLessThanOrEqual(scrollPeriod, 8, "流动周期 ≤8s（过慢=感觉不到流动）")
+        XCTAssertGreaterThan(spacing, 0.02, "网格间距必须可辨")
+    }
+}

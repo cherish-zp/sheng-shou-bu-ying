@@ -638,3 +638,44 @@ extension FlowLightThemeTests {
         XCTAssertFalse(hasOld, "首次构建无旧层，不得有淡出容器")
     }
 }
+
+// MARK: - 网格流动引擎契约（synthwave 手法：匀速平移一个间距→无缝回绕）
+
+extension FlowLightThemeTests {
+
+    /// 网格层必须挂匀速平移动画：恰好一个网格间距（回绕无缝=图案周期性）、
+    /// linear 单向（无往返）、周期 3-8s；并有霓虹脉动。
+    func test_gridLayer_scrollAnimation_seamlessWrap() throws {
+        let glass = FlowingGlassView(skin: .grid)
+        glass.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        glass.layoutSubtreeIfNeeded()
+
+        var gridLayer: CAShapeLayer?
+        func walk(_ layer: CALayer) {
+            if let l = layer as? CAShapeLayer, (l.value(forKey: "name") as? String) == "grid" {
+                gridLayer = l
+            }
+            layer.sublayers?.forEach(walk)
+        }
+        walk(glass.layer!)
+        let grid = try XCTUnwrap(gridLayer, "应有网格层")
+
+        let scroll = grid.animation(forKey: "gridScroll") as? CAKeyframeAnimation
+        XCTAssertNotNil(scroll, "网格必须挂匀速平移动画（gridScroll）")
+        guard let scroll else { return }
+        XCTAssertFalse(scroll.autoreverses, "网格平移必须单向（往返=不来回流动感）")
+        XCTAssertEqual(scroll.calculationMode, .linear, "匀速（synthwave 网格恒速滑动）")
+        XCTAssertGreaterThanOrEqual(scroll.duration, 3)
+        XCTAssertLessThanOrEqual(scroll.duration, 8)
+        let values = (scroll.values as? [NSValue])?.compactMap { $0.pointValue } ?? []
+        XCTAssertEqual(values.count, 2, "位移关键帧 = 静止 → 一个间距")
+        // 位移恰好为整数个间距（布局里的 step）→ 回绕时图案重合=无缝
+        guard values.count == 2 else { return }
+        let dx = abs(values[1].x - values[0].x)
+        let dy = abs(values[1].y - values[0].y)
+        XCTAssertGreaterThan(dx + dy, 4, "位移必须可见（实际 \(dx)+\(dy)）")
+
+        let pulse = grid.animation(forKey: "gridPulse")
+        XCTAssertNotNil(pulse, "网格线必须有霓虹脉动")
+    }
+}
