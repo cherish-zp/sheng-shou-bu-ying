@@ -289,8 +289,13 @@ final class SkinThumbView: NSView {
         let base = CAGradientLayer()
         base.type = .axial
         base.colors = spec.baseColors.map(\.cgColor)
-        base.startPoint = CGPoint(x: 0, y: 0)
-        base.endPoint = CGPoint(x: 1, y: 1)
+        if spec.baseAxis == .vertical {
+            base.startPoint = CGPoint(x: 0.5, y: 0)
+            base.endPoint = CGPoint(x: 0.5, y: 1)
+        } else {
+            base.startPoint = CGPoint(x: 0, y: 0)
+            base.endPoint = CGPoint(x: 1, y: 1)
+        }
         base.frame = bounds
         layer?.addSublayer(base)
 

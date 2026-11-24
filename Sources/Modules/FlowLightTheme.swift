@@ -205,8 +205,15 @@ public final class FlowingGlassView: NSView {
         let spec = skin.backdropSpec
         baseGradient.type = .axial
         baseGradient.colors = spec.baseColors.map(\.cgColor)
-        baseGradient.startPoint = CGPoint(x: 0, y: 0)
-        baseGradient.endPoint = CGPoint(x: 1, y: 1)
+        // 轴向：vertical = 下(亮)→上(暗)——夜空地平线渐变（CALayer y 向上）
+        switch spec.baseAxis {
+        case .diagonal:
+            baseGradient.startPoint = CGPoint(x: 0, y: 0)
+            baseGradient.endPoint = CGPoint(x: 1, y: 1)
+        case .vertical:
+            baseGradient.startPoint = CGPoint(x: 0.5, y: 0)   // colors[0] 在底部
+            baseGradient.endPoint = CGPoint(x: 0.5, y: 1)
+        }
 
         // field 渐隐遮罩容器（官方 colorflow-field）：环+inField 光斑归入，边缘消融
         if let field = spec.fieldMask {

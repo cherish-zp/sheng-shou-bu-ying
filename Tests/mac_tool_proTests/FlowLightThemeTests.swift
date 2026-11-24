@@ -445,3 +445,61 @@ extension FlowLightThemeTests {
         XCTAssertGreaterThan(durations.count, 3, "穿越时长必须分层（视差）")
     }
 }
+
+// MARK: - 流星夜空（用户验收：躺在草地仰头看流星——真实夜空是深蓝而非黑，
+// 地平线亮蓝、天顶深、银河微光斜跨）
+
+extension FlowLightThemeTests {
+
+    /// 采样辅助：区域平均（relRect 为视图相对坐标，relY 向上）。
+    private func sampleRegion(_ view: NSView, _ relRect: CGRect) throws -> (r: Double, g: Double, b: Double) {
+        let bounds = view.bounds
+        let bmp = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(bounds.width), pixelsHigh: Int(bounds.height),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bmp)
+        view.layer!.render(in: NSGraphicsContext.current!.cgContext)
+        NSGraphicsContext.restoreGraphicsState()
+        var r = 0.0, g = 0.0, b = 0.0, n = 0.0
+        let x0 = Int(bounds.width * relRect.minX), x1 = Int(bounds.width * relRect.maxX)
+        let y0 = Int(bounds.height * relRect.minY), y1 = Int(bounds.height * relRect.maxY)
+        for y in stride(from: y0, to: max(y1, y0 + 1), by: 4) {
+            for x in stride(from: x0, to: max(x1, x0 + 1), by: 4) {
+                if let c = bmp.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
+                    r += Double(c.redComponent); g += Double(c.greenComponent); b += Double(c.blueComponent)
+                    n += 1
+                }
+            }
+        }
+        return (r / n, g / n, b / n)
+    }
+
+    /// 「草地仰视」夜空契约（渲染实证）：
+    /// 1) 整体非黑：地平线区亮度 ≥ 0.05 且蓝主导（b > r）——真实夜空是深蓝；
+    /// 2) 下亮上暗：地平线区亮度 > 天顶区亮度 × 1.3（大气厚度散射）。
+    func test_meteor_sky_horizonBlueZenithDark_notBlack() throws {
+        let glass = FlowingGlassView(skin: .meteor)
+        glass.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        glass.layoutSubtreeIfNeeded()
+
+        // NSBitmapImageRep 像素坐标 y 从顶部算：relY 0 = 画面顶部。
+        // 地平线（画面底部）= 顶部坐标 y 0.76–0.94；天顶 = y 0.06–0.24
+        let horizon = try sampleRegion(glass, CGRect(x: 0.15, y: 0.76, width: 0.7, height: 0.18))
+        let zenith = try sampleRegion(glass, CGRect(x: 0.15, y: 0.06, width: 0.7, height: 0.18))
+        let horizonLum = (horizon.r + horizon.g + horizon.b) / 3
+        let zenithLum = (zenith.r + zenith.g + zenith.b) / 3
+
+        // 真实夜空及格线（天文摄影校准，面板尺度）：地平线 #1d3468 亮度 0.24 的
+        // 一半 ≈ 0.12；天顶 #0a1230 ≈ 0.05——低于此线真机上就是「黑」
+        XCTAssertGreaterThanOrEqual(horizonLum, 0.12,
+            String(format: "地平线区必须深蓝可感（亮度 %.3f ≥0.12）——夜空不是纯黑", horizonLum))
+        XCTAssertGreaterThanOrEqual(zenithLum, 0.05,
+            String(format: "天顶区不能死黑（亮度 %.3f ≥0.05）", zenithLum))
+        XCTAssertGreaterThan(horizon.b, horizon.r + 0.05,
+            String(format: "夜空必须蓝主导（r=%.3f b=%.3f）", horizon.r, horizon.b))
+        XCTAssertGreaterThan(horizonLum, zenithLum * 1.3,
+            String(format: "下亮上暗（地平线 %.3f vs 天顶 %.3f）——仰视大气渐变", horizonLum, zenithLum))
+    }
+}

@@ -177,9 +177,17 @@ public enum SkinDecoration: Equatable {
     case meteors([SkinMeteorStreak])
 }
 
+/// 底渐变轴向。
+public enum SkinGradientAxis: Equatable {
+    case diagonal   // 左下→右上（默认）
+    case vertical   // 下→上（夜空：地平线亮→天顶暗）
+}
+
 /// 皮肤背景规格。
 public struct SkinBackdropSpec: Equatable {
     public let baseColors: [NSColor]
+    /// 底渐变轴向（默认对角）。
+    public let baseAxis: SkinGradientAxis
     public let blobs: [SkinBlob]
     public let rings: [SkinRing]
     public let decoration: SkinDecoration
@@ -200,8 +208,10 @@ public struct SkinBackdropSpec: Equatable {
 
     init(baseColors: [NSColor], blobs: [SkinBlob], rings: [SkinRing],
          decoration: SkinDecoration, rotatingPalettes: [[NSColor]]? = nil,
-         fieldMask: FieldMask? = nil, vignette: [NSColor]? = nil) {
+         fieldMask: FieldMask? = nil, vignette: [NSColor]? = nil,
+         baseAxis: SkinGradientAxis = .diagonal) {
         self.baseColors = baseColors
+        self.baseAxis = baseAxis
         self.blobs = blobs
         self.rings = rings
         self.decoration = decoration
@@ -495,15 +505,31 @@ public extension SkinThemeID {
                 rotatingPalettes: nil)
 
         case .meteor:
-            // 流星：官方 hero-meteor-flight 1:1——6 条错峰划过（负相位）+ 微光公转
+            // 流星·草地仰视（用户验收）：真实夜空是深蓝而非黑——
+            // 地平线 #1d3468（大气厚、散射亮）→ 天顶 #0a1230，垂直渐变下亮上暗；
+            // 银河带乳白微光斜跨 + 地平线蓝白辉光 + 高层夜雾 + 6 条错峰流星
             return SkinBackdropSpec(
-                baseColors: [NSColor(srgbRed: 0.02, green: 0.024, blue: 0.04, alpha: 1),
-                             NSColor(srgbRed: 0.045, green: 0.052, blue: 0.09, alpha: 1)],
-                blobs: [SkinBlob(innerColor: NSColor(srgbRed: 0.3, green: 0.36, blue: 0.65, alpha: 0.32),
-                                 center: CGPoint(x: 0.6, y: 0.6),
-                                 orbitRadius: CGPoint(x: 0.1, y: 0.07), orbitPeriod: 14,
-                                 orbitPhase: 2.4, radius: 0.5, toScale: 1.12, period: 18,
-                                 phase: 5, opacityRange: 0.5...0.8)],
+                baseColors: [NSColor(srgbRed: 0.114, green: 0.204, blue: 0.408, alpha: 1),   // #1d3468 地平线
+                             NSColor(srgbRed: 0.039, green: 0.071, blue: 0.188, alpha: 1)],  // #0a1230 天顶
+                blobs: [
+                    // 银河微光带：横宽纵窄的斜带（压扁+旋转 34°），居中天区不侵天顶
+                    SkinBlob(innerColor: NSColor(srgbRed: 0.72, green: 0.76, blue: 0.92, alpha: 0.08),
+                             center: CGPoint(x: 0.38, y: 0.5),
+                             orbitRadius: CGPoint(x: 0.03, y: 0.03), orbitPeriod: 30,
+                             orbitPhase: 1.2, radius: 0.55, squash: 0.35, toScale: 1.06,
+                             period: 26, phase: 4, opacityRange: 0.8...1.0,
+                             rotationAmplitude: 0.6),
+                    // 地平线蓝白辉光（大气亮带，贴底横带）
+                    SkinBlob(innerColor: NSColor(srgbRed: 0.28, green: 0.46, blue: 0.85, alpha: 0.4),
+                             center: CGPoint(x: 0.5, y: 0.06), radius: 0.55, squash: 0.5,
+                             toScale: 1.08, period: 20, phase: 6, opacityRange: 0.7...0.95),
+                    // 高层夜雾微光（缓慢公转，给天空层次，不侵天顶）
+                    SkinBlob(innerColor: NSColor(srgbRed: 0.16, green: 0.26, blue: 0.58, alpha: 0.3),
+                             center: CGPoint(x: 0.32, y: 0.45),
+                             orbitRadius: CGPoint(x: 0.08, y: 0.05), orbitPeriod: 20,
+                             orbitPhase: 2.4, radius: 0.38, toScale: 1.1, period: 18,
+                             phase: 5, opacityRange: 0.5...0.8),
+                ],
                 rings: [],
                 decoration: .meteors([
                     SkinMeteorStreak(startX: 0.82, startY: 0.86, length: 0.12, angleDegrees: -22,
@@ -519,7 +545,8 @@ public extension SkinThemeID {
                     SkinMeteorStreak(startX: 0.92, startY: 0.42, length: 0.1, angleDegrees: -22,
                                      cycle: 11.9, delay: 8.6),
                 ]),
-                rotatingPalettes: nil)
+                rotatingPalettes: nil,
+                baseAxis: .vertical)   // 下（地平线亮）→ 上（天顶深）
         }
     }
 }
