@@ -165,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "open-launcher": self?.showLauncher()
             case "open-shelf": self?.transferShelfModule.perform()
             case "open-snippets": self?.showSnippetPanel()
+            case "open-settings": self?.openSettings(category: 0)
             default: break
             }
         }

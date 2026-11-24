@@ -11,7 +11,8 @@ final class RemoteControlServer: NSObject {
     /// 指令名 → 可触发动作白名单。
     private let actions = ["screenshot", "lock", "reveal-desktop", "start-recording", "stop-recording",
                            "open-menu", "open-port-monitor", "open-text-tools", "open-clipboard-history",
-                           "open-scratchpad", "open-translate", "open-dictation", "open-launcher", "open-shelf"]
+                           "open-scratchpad", "open-translate", "open-dictation", "open-launcher", "open-shelf",
+                           "open-settings"]
 
     func start(port: UInt16 = 18777) {
         guard listener == nil else { return }

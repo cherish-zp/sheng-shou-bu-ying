@@ -25,51 +25,62 @@ final class GeneralSettingsPaneView: NSView {
         hintLabel.lineBreakMode = .byWordWrapping
         hintLabel.maximumNumberOfLines = 2
 
-        var moduleRows: [NSView] = []
-        for module in moduleRegistry.modules {
-            moduleRows.append(makeModuleRow(module: module))
-        }
-        let moduleStack = NSStackView(views: moduleRows)
-        moduleStack.orientation = .vertical
-        moduleStack.alignment = .leading
-        moduleStack.spacing = 10
+        // 网格平铺（用户定案：不能一行一个竖排到底——右侧全空、整体太高）：
+        // 3 列 NSGridView，列宽均匀铺满面板宽度
+        let moduleGrid = makeGrid(views: moduleRegistry.modules.map(makeModuleRow), columns: 3)
+        let moduleBox = makeGroupBox(title: "功能模块", content: moduleGrid)
 
-        var toolRows: [NSView] = ToolRegistry.shared.tools.map(makeToolRow)
-        if toolRows.isEmpty {
-            let emptyLabel = NSTextField(labelWithString: "暂无可用工具")
-            emptyLabel.textColor = UITheme.textSecondary
-            toolRows = [emptyLabel]
+        var toolViews: [NSView] = ToolRegistry.shared.tools.map(makeToolRow)
+        if toolViews.isEmpty {
+            toolViews = [NSTextField(labelWithString: "暂无可用工具")]
         }
-        let toolStack = NSStackView(views: toolRows)
-        toolStack.orientation = .vertical
-        toolStack.alignment = .leading
-        toolStack.spacing = 10
-
-        let moduleBox = makeGroupBox(title: "功能模块", content: moduleStack)
-        let toolBox = makeGroupBox(title: "Finder 工具", content: toolStack)
+        let toolGrid = makeGrid(views: toolViews, columns: 2)
+        let toolBox = makeGroupBox(title: "Finder 工具", content: toolGrid)
 
         let logButton = NSButton(title: "查看热键日志", target: self, action: #selector(showHotkeyLog))
         logButton.bezelStyle = .rounded
+        let diagnosticBox = makeGroupBox(title: "诊断", content: logButton)
 
-        let diagnosticStack = NSStackView(views: [logButton])
-        diagnosticStack.orientation = .vertical
-        diagnosticStack.alignment = .leading
-        diagnosticStack.spacing = 8
-        let diagnosticBox = makeGroupBox(title: "诊断", content: diagnosticStack)
+        // 工具箱与诊断箱并排（各占一半），右侧不再留白
+        let bottomRow = NSStackView(views: [toolBox, diagnosticBox])
+        bottomRow.orientation = .horizontal
+        bottomRow.distribution = .fillEqually
+        bottomRow.alignment = .top
+        bottomRow.spacing = 14
 
-        let stack = NSStackView(views: [titleLabel, hintLabel, moduleBox, toolBox, diagnosticBox])
+        let stack = NSStackView(views: [titleLabel, hintLabel, moduleBox, bottomRow])
         stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 14
+        stack.alignment = .width   // 全部子视图拉通面板宽——右边对齐、排满
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -28),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -28),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 24),
             stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -24),
+            toolBox.heightAnchor.constraint(equalTo: diagnosticBox.heightAnchor),
         ])
+    }
+
+    /// NSGridView 平铺：views 按 columns 切行，列宽均匀（xPlacement .fill 铺满）。
+    private func makeGrid(views: [NSView], columns: Int) -> NSGridView {
+        var rows: [[NSView]] = []
+        for chunk in stride(from: 0, to: views.count, by: max(columns, 1)) {
+            let slice = Array(views[chunk..<min(chunk + columns, views.count)])
+            if slice.count < columns, !rows.isEmpty {
+                rows[rows.count - 1].append(contentsOf: slice)   // 尾行并入末行（不留孤行）
+            } else {
+                rows.append(slice)
+            }
+        }
+        let grid = NSGridView(views: rows)
+        grid.xPlacement = .fill
+        grid.rowSpacing = 8
+        grid.columnSpacing = 8
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        return grid
     }
 
     private func makeModuleRow(module: AppModule) -> NSView {
