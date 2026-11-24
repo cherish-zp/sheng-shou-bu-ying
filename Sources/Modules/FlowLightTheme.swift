@@ -47,6 +47,10 @@ public final class FlowingGlassView: NSView {
     public private(set) var skin: SkinThemeID
 
     private let container = CALayer()
+    /// 内容容器：底渐变+blob+环+装饰+暗角全部在内——换肤时整容器交叉过渡
+    /// （旧容器冻结淡出、新容器淡入），杜绝「全层销毁重建=画面瞬切」
+    /// （设置外观卡片 hover 预览连续换肤时的跳跃感根源）
+    private var contentLayer: CALayer?
     private let baseGradient = CAGradientLayer()
     private var blobLayers: [CALayer] = []
     private var ringContainers: [CALayer] = []
@@ -85,7 +89,12 @@ public final class FlowingGlassView: NSView {
         SkinDiag.write("init glass=\(ObjectIdentifier(self).hashValue) skin=\(skin.rawValue)")
         wantsLayer = true
         layer = container
-        container.addSublayer(baseGradient)
+        let content = CALayer()
+        content.name = "skinContent"
+        content.frame = CGRect(origin: .zero, size: frame.size)
+        contentLayer = content
+        container.addSublayer(content)
+        content.addSublayer(baseGradient)
         rebuild()
         installObservers()
         Self.registerLiveGlass(self)
@@ -157,11 +166,61 @@ public final class FlowingGlassView: NSView {
         apply(skin: target)
     }
 
-    /// 切换皮肤：重建全部子层（幂等，≤40 层重建成本可忽略）。
+    /// 切换皮肤：交叉过渡——旧内容容器冻结在当前呈现状态后整层淡出，
+    /// 新容器淡入。禁止「销毁重建=瞬切」（设置 hover 预览的跳跃感根源）。
     public func apply(skin: SkinThemeID) {
         SkinDiag.write("apply glass=\(ObjectIdentifier(self).hashValue) \(self.skin.rawValue) -> \(skin.rawValue)")
         self.skin = skin
+
+        let old = contentLayer
+        if let old {
+            freezeToPresentation(old)
+            old.name = "skinContentOld"
+            container.addSublayer(old)   // 保持在最上（淡出期间可见）
+            let fadeOut = CABasicAnimation(keyPath: "opacity")
+            fadeOut.fromValue = old.presentation()?.opacity ?? old.opacity
+            fadeOut.toValue = 0
+            fadeOut.duration = 0.35
+            fadeOut.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            old.add(fadeOut, forKey: "skinFadeOut")
+            // 过渡结束移除旧容器
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                old.removeFromSuperlayer()
+                _ = self
+            }
+        }
+
+        let content = CALayer()
+        content.name = "skinContent"
+        content.frame = bounds
+        contentLayer = content
+        container.addSublayer(content)
+        content.addSublayer(baseGradient)
         rebuild()
+
+        if old != nil {
+            let fadeIn = CABasicAnimation(keyPath: "opacity")
+            fadeIn.fromValue = 0
+            fadeIn.toValue = 1
+            fadeIn.duration = 0.25
+            fadeIn.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            content.add(fadeIn, forKey: "skinFadeIn")
+        }
+    }
+
+    /// 把层树全部属性冻结到当前呈现值并移除动画（淡出期间停在原地不闪回）。
+    private func freezeToPresentation(_ root: CALayer) {
+        func freeze(_ layer: CALayer) {
+            if let p = layer.presentation() {
+                layer.opacity = p.opacity
+                layer.position = p.position
+                layer.bounds = p.bounds
+                layer.transform = p.transform
+            }
+            layer.removeAllAnimations()
+            layer.sublayers?.forEach(freeze)
+        }
+        freeze(root)
     }
 
     public override func viewDidMoveToWindow() {
@@ -227,7 +286,7 @@ public final class FlowingGlassView: NSView {
             mask.endPoint = CGPoint(x: 1.0, y: 0.5)
             fieldLayer.mask = mask
             fieldLayer.name = "field"
-            container.addSublayer(fieldLayer)
+            contentLayer?.addSublayer(fieldLayer)
             fieldContainer = fieldLayer
         } else {
             fieldContainer = nil
@@ -243,14 +302,15 @@ public final class FlowingGlassView: NSView {
                 blobLayer.compositingFilter = "screenBlendMode"   // 官方 screen 加色
             }
             blobLayer.name = "blob-\(index)"
-            (blob.inField ? fieldContainer ?? container : container).addSublayer(blobLayer)
+            let blobHost = blob.inField ? (fieldContainer ?? contentLayer) : contentLayer
+            blobHost?.addSublayer(blobLayer)
             blobLayers.append(blobLayer)
         }
 
         for (index, ring) in spec.rings.enumerated() {
             // macOS 26 实测：.conic 子层同样不渲染 → conic+环带遮罩烘进单张位图。
             // 官方形变作用在整环元素：旋转/形变/平移动画挂在容器上，环形状随缩放呼吸
-            let ringHost = fieldContainer ?? container
+            guard let ringHost = fieldContainer ?? contentLayer else { break }
             let ringContainer = CALayer()
             ringContainer.name = "ring-\(index)"
             ringContainer.opacity = Float(ring.alpha)
@@ -276,7 +336,7 @@ public final class FlowingGlassView: NSView {
             vignette.startPoint = CGPoint(x: 0.5, y: 1)   // 顶部起
             vignette.endPoint = CGPoint(x: 0.5, y: 0)
             vignette.name = "vignette"
-            container.addSublayer(vignette)
+            contentLayer?.addSublayer(vignette)
             vignetteLayer = vignette
         } else {
             vignetteLayer = nil
@@ -302,7 +362,7 @@ public final class FlowingGlassView: NSView {
             grid.fillColor = NSColor.clear.cgColor
             grid.lineWidth = 1
             grid.name = "grid"
-            container.addSublayer(grid)
+            contentLayer?.addSublayer(grid)
             decorationLayers.append(grid)
         case .stars(let field):
             // 星等分层（视星等共识：少数醒目亮星+多数暗星，每等亮度 2.512×）：
@@ -328,7 +388,7 @@ public final class FlowingGlassView: NSView {
                 dot.name = "star-\(index)"
                 dot.setValue(NSValue(point: NSPoint(x: x, y: y)), forKey: "skinAnchor")
                 dot.setValue(NSNumber(value: Double(size)), forKey: "starSize")
-                container.addSublayer(dot)
+                contentLayer?.addSublayer(dot)
                 decorationLayers.append(dot)
             }
         case .meteors(let streaks):
@@ -354,7 +414,7 @@ public final class FlowingGlassView: NSView {
                 meteor.name = "meteor-\(index)"
                 meteor.setValue(NSValue(point: NSPoint(x: streak.startX, y: streak.startY)),
                                 forKey: "skinAnchor")
-                container.addSublayer(meteor)
+                contentLayer?.addSublayer(meteor)
                 decorationLayers.append(meteor)
             }
         }
@@ -367,6 +427,7 @@ public final class FlowingGlassView: NSView {
         guard bounds.width > 0, bounds.height > 0 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        contentLayer?.frame = bounds
         baseGradient.frame = bounds
         fieldContainer?.frame = bounds
         (fieldContainer?.mask as? CAGradientLayer)?.frame = bounds

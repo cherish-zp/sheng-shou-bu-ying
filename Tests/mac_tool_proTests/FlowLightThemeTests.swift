@@ -30,20 +30,33 @@ final class FlowLightThemeTests: XCTestCase {
         XCTAssertFalse(glass is NSVisualEffectView, "不得基于特效视图（会干扰动画）")
         XCTAssertFalse(glass.layer is CAGradientLayer, "backing 层应为容器而非单渐变")
 
-        let base = glass.layer!.sublayers?.compactMap { $0 as? CAGradientLayer } ?? []
+        var all: [CALayer] = []
+        func collect(_ layer: CALayer) { all.append(layer); layer.sublayers?.forEach(collect) }
+        collect(glass.layer!)
+        let base = all.compactMap { $0 as? CAGradientLayer }.filter {
+            ($0.value(forKey: "name") as? String) != "vignette"
+        }
         XCTAssertEqual(base.count, 1, "仅底渐变一个 CAGradientLayer（axial）")
         XCTAssertEqual(base.first?.type, .axial, "底渐变为 axial")
 
-        let blobs = glass.layer!.sublayers?.filter { ($0.value(forKey: "name") as? String)?.hasPrefix("blob-") == true } ?? []
+        let blobs = all.filter { ($0.value(forKey: "name") as? String)?.hasPrefix("blob-") == true }
         XCTAssertEqual(blobs.count, spec.blobs.count, "blob 层 = 规格编排数")
         XCTAssertTrue(blobs.allSatisfy { $0.contents != nil }, "blob 必须挂预渲染图像（径向子层本机不渲染）")
     }
 
     func test_flowingGlass_switchSkin_rebuildsLayers() {
         let glass = FlowingGlassView(skin: .calm)
-        let before = glass.layer!.sublayers?.count ?? 0
+        glass.layoutSubtreeIfNeeded()
+        func countLayers(_ root: CALayer) -> Int {
+            var n = 0
+            func walk(_ l: CALayer) { n += 1; l.sublayers?.forEach(walk) }
+            walk(root)
+            return n
+        }
+        let before = countLayers(glass.layer!)
         glass.apply(skin: .stardust)
-        let after = glass.layer!.sublayers?.count ?? 0
+        glass.layoutSubtreeIfNeeded()
+        let after = countLayers(glass.layer!)
         XCTAssertNotEqual(before, after, "换肤必须重建子层（静谧 3 blob → 星尘 2 blob+20 星点）")
         XCTAssertEqual(glass.skin, .stardust)
     }
@@ -234,7 +247,10 @@ extension FlowLightThemeTests {
         let glass = FlowingGlassView(skin: .aurora)
         glass.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
         glass.layoutSubtreeIfNeeded()   // 触发 layout()：轨迹动画在尺寸就绪后挂载
-        let blob = glass.layer!.sublayers!.first {
+        var all: [CALayer] = []
+        func collect(_ layer: CALayer) { all.append(layer); layer.sublayers?.forEach(collect) }
+        collect(glass.layer!)
+        let blob = all.first {
             ($0.value(forKey: "name") as? String) == "blob-0"
         }!
         let drift = blob.animation(forKey: "skinDrift") as? CAKeyframeAnimation
@@ -575,5 +591,50 @@ extension FlowLightThemeTests {
             "最大的星必须是最亮的星（星等一致）")
         XCTAssertGreaterThanOrEqual(probes[0].shadowRadius, probes.last!.shadowRadius,
             "最大的星辉光不得弱于最小的星")
+    }
+}
+
+// MARK: - 换肤交叉淡入淡出（用户实证：设置里 hover 皮肤卡片预览时星尘
+// 「跳跃感」——apply(skin:) 全层销毁重建=画面瞬切；F1 不换肤故无感）
+
+extension FlowLightThemeTests {
+
+    /// 换肤必须交叉过渡：旧皮肤内容层淡出（opacity→0 动画）、新内容层淡入
+    /// （0→1），不得硬切（硬切=跳跃感）。
+    func test_skinApply_crossfadesOldAndNewContent() throws {
+        let glass = FlowingGlassView(skin: .calm)
+        glass.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        glass.layoutSubtreeIfNeeded()
+
+        glass.apply(skin: .stardust)
+        glass.layoutSubtreeIfNeeded()
+
+        // 新内容容器：淡入动画（opacity 0→1）
+        let content = try XCTUnwrap(glass.layer?.sublayers?.first {
+            ($0.value(forKey: "name") as? String) == "skinContent"
+        }, "应有独立内容容器层（skinContent）")
+        let fadeIn = content.animation(forKey: "skinFadeIn") as? CABasicAnimation
+        XCTAssertNotNil(fadeIn, "换肤后新内容必须淡入")
+        XCTAssertEqual(fadeIn?.fromValue as? CGFloat ?? 1, 0, "淡入起点为透明")
+        XCTAssertEqual(fadeIn?.toValue as? CGFloat ?? 0, 1, "淡入终点为不透明")
+
+        // 旧内容容器：淡出动画（opacity→0），过渡后移除
+        let fading = glass.layer!.sublayers?.first {
+            ($0.value(forKey: "name") as? String) == "skinContentOld"
+        }
+        XCTAssertNotNil(fading, "旧内容容器必须保留并淡出（不得瞬间移除=硬切）")
+        let fadeOut = fading?.animation(forKey: "skinFadeOut") as? CABasicAnimation
+        XCTAssertNotNil(fadeOut, "旧内容必须挂淡出动画")
+        XCTAssertEqual(fadeOut?.toValue as? CGFloat ?? 1, 0, "淡出终点为透明")
+    }
+
+    /// 首次构建（无旧层）不得触发交叉过渡（正常直出）。
+    func test_firstBuild_noCrossfade() {
+        let glass = FlowingGlassView(skin: .calm)
+        glass.layoutSubtreeIfNeeded()
+        let hasOld = glass.layer!.sublayers?.contains {
+            ($0.value(forKey: "name") as? String) == "skinContentOld"
+        } ?? true
+        XCTAssertFalse(hasOld, "首次构建无旧层，不得有淡出容器")
     }
 }
