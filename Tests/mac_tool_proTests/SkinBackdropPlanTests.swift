@@ -284,3 +284,64 @@ extension SkinBackdropPlanTests {
             "时长必须分层（视差：近星快远星慢）")
     }
 }
+
+// MARK: - 丝带丝绸质感（用户验收：背景像一张粉色图片——要有流动性。
+// 丝绸配方（调研）：中饱和底色 + 偏冷白高光带（光泽沿丝带流动 8-20s）
+// + 同色系深阴影；颜色流动是丝绸感灵魂）
+
+extension SkinBackdropPlanTests {
+
+    private func luminance(_ c: NSColor) -> Double {
+        let rgb = c.usingColorSpace(.deviceRGB)!
+        return Double(rgb.redComponent * 0.299 + rgb.greenComponent * 0.587 + rgb.blueComponent * 0.114)
+    }
+
+    /// 丝绸三层结构齐备：高光带（细长偏冷白高亮）+ 阴影晕（同色系加深）。
+    func test_ribbon_silkThreeLayers() {
+        let spec = SkinThemeID.ribbon.backdropSpec
+        // 高光带：细长（squash ≤0.35）、亮（α ≥0.75）、偏冷白（亮度 ≥0.8）
+        let sheens = spec.blobs.filter {
+            $0.squash <= 0.35 && $0.innerColor.alphaComponent >= 0.75
+            && luminance($0.innerColor) >= 0.8
+        }
+        XCTAssertGreaterThanOrEqual(sheens.count, 1, "必须有缎面高光带（光泽载体）")
+        // 光泽流动：高光带沿轨道移动，周期 8-20s（缓慢丝滑，官方同区间）
+        for sheen in sheens {
+            XCTAssertGreaterThanOrEqual(sheen.orbitPeriod, 8, "光泽流动须 ≥8s")
+            XCTAssertLessThanOrEqual(sheen.orbitPeriod, 20, "光泽流动须 ≤20s")
+            XCTAssertGreaterThan(sheen.orbitRadius.x + sheen.orbitRadius.y, 0.08,
+                                 "光泽带必须实际移动（轨道过小=看不见流动）")
+        }
+        // 阴影晕：同色系加深（存在至少一个深色 blob，亮度低于底色均值）
+        let shadows = spec.blobs.filter { luminance($0.innerColor) < luminance(spec.baseColors[0]) }
+        XCTAssertGreaterThanOrEqual(shadows.count, 1, "必须有阴影晕（亮面/哑面对比）")
+    }
+
+    /// 底色必须有颜色流动（丝绸感灵魂）：底渐变颜色缓慢往返变化。
+    func test_ribbon_baseColorFlows() {
+        let spec = SkinThemeID.ribbon.backdropSpec
+        let shift = try? XCTUnwrap(spec.baseColorShift, "丝带底色必须有颜色流动动画规格")
+        guard let shift = spec.baseColorShift else { return }
+        XCTAssertGreaterThanOrEqual(shift.toColors.count, 2)
+        XCTAssertGreaterThanOrEqual(shift.period, 10, "底色流动须缓慢（≥10s）")
+        XCTAssertLessThanOrEqual(shift.period, 24, "底色流动不过慢（≤24s）")
+        // 目标色与起点必须有可感知差异（否则等于没流）
+        let fromLum = spec.baseColors.map { luminance($0) }.reduce(0, +) / Double(spec.baseColors.count)
+        let toLum = shift.toColors.map { luminance($0) }.reduce(0, +) / Double(shift.toColors.count)
+        XCTAssertGreaterThan(abs(fromLum - toLum), 0.03,
+            "底色流动必须有可感知明度变化（实际 \(fromLum) → \(toLum)）")
+        _ = shift
+    }
+
+    /// 「不是粉色图片」总验收：底色为中饱和深粉紫（非浅粉）、blob 与底色有
+    /// 可感知明度对比（否则移动不可见）。
+    func test_ribbon_notFlatPinkImage() {
+        let spec = SkinThemeID.ribbon.backdropSpec
+        let baseLum = luminance(spec.baseColors[0])
+        XCTAssertLessThan(baseLum, 0.45,
+            "底色必须为中饱和深色（亮度 \(baseLum) <0.45）——浅粉底=图片感")
+        let mainBlob = spec.blobs.max { $0.innerColor.alphaComponent < $1.innerColor.alphaComponent }!
+        XCTAssertGreaterThan(mainBlob.innerColor.alphaComponent, 0.55,
+            "主丝带 blob 必须足够不透明（与底形成对比）")
+    }
+}

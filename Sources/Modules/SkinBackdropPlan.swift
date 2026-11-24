@@ -197,6 +197,15 @@ public struct SkinBackdropSpec: Equatable {
     public let decoration: SkinDecoration
     /// 调色板轮换（幻彩流光：blob 颜色按套轮换淡入淡出——浮引 prismatic.palette）。
     public let rotatingPalettes: [[NSColor]]?
+    /// 底渐变颜色流动（丝绸质感灵魂：底色缓慢往返变化，nil = 静态）。
+    public struct BaseColorShift: Equatable {
+        public let toColors: [NSColor]
+        public let period: Double
+        public init(toColors: [NSColor], period: Double) {
+            self.toColors = toColors; self.period = period
+        }
+    }
+    public let baseColorShift: BaseColorShift?
     /// field 渐隐遮罩（官方 colorflow-field：黑 40%→53%→透明 72%，nil = 无）。
     public let fieldMask: FieldMask?
 
@@ -213,9 +222,11 @@ public struct SkinBackdropSpec: Equatable {
     init(baseColors: [NSColor], blobs: [SkinBlob], rings: [SkinRing],
          decoration: SkinDecoration, rotatingPalettes: [[NSColor]]? = nil,
          fieldMask: FieldMask? = nil, vignette: [NSColor]? = nil,
-         baseAxis: SkinGradientAxis = .diagonal) {
+         baseAxis: SkinGradientAxis = .diagonal,
+         baseColorShift: SkinBackdropSpec.BaseColorShift? = nil) {
         self.baseColors = baseColors
         self.baseAxis = baseAxis
+        self.baseColorShift = baseColorShift
         self.blobs = blobs
         self.rings = rings
         self.decoration = decoration
@@ -415,25 +426,42 @@ public extension SkinThemeID {
                 rings: [], decoration: .none, rotatingPalettes: nil)
 
         case .ribbon:
-            // 丝带：官方 colorflow-ribbon 形变语言 + 光团公转
+            // 丝带·绸缎质感（丝绸配方调研）：中饱和深底 + 缎面高光带沿丝带
+            // 缓慢流动（光泽随角度流动 8-20s）+ 同色系阴影晕 + 底色颜色流动
             return SkinBackdropSpec(
-                baseColors: [NSColor(srgbRed: 0.9, green: 0.4, blue: 0.68, alpha: 1),
-                             NSColor(srgbRed: 0.72, green: 0.32, blue: 0.85, alpha: 1)],
+                baseColors: [NSColor(srgbRed: 0.52, green: 0.16, blue: 0.45, alpha: 1),   // 深粉紫
+                             NSColor(srgbRed: 0.40, green: 0.13, blue: 0.52, alpha: 1)],  // 深紫
                 blobs: [
-                    SkinBlob(innerColor: NSColor(srgbRed: 1.0, green: 0.85, blue: 0.92, alpha: 0.6),
-                             center: CGPoint(x: 0.35, y: 0.62),
-                             orbitRadius: CGPoint(x: 0.09, y: 0.05), orbitPeriod: 15,
-                             orbitPhase: 0.9, radius: 0.58, squash: 0.55, toScale: 0.95,
-                             period: 15, phase: 3, opacityRange: 0.5...0.7,
-                             rotationAmplitude: 0.4),
-                    SkinBlob(innerColor: NSColor(srgbRed: 0.98, green: 0.55, blue: 0.78, alpha: 0.55),
-                             center: CGPoint(x: 0.68, y: 0.32),
-                             orbitRadius: CGPoint(x: 0.07, y: 0.06), orbitPeriod: 18,
-                             orbitDirection: -1, orbitPhase: 2.8, radius: 0.52, squash: 0.6,
-                             toScale: 0.92, period: 18, phase: 8, opacityRange: 0.45...0.65,
+                    // 缎面高光带（宽而柔的冷白粉长条——光泽载体，沿丝带流动）
+                    SkinBlob(innerColor: NSColor(srgbRed: 1.0, green: 0.88, blue: 0.95, alpha: 0.8),
+                             center: CGPoint(x: 0.38, y: 0.6),
+                             orbitRadius: CGPoint(x: 0.14, y: 0.08), orbitPeriod: 9,
+                             orbitPhase: 0.8, radius: 0.55, squash: 0.28, toScale: 1.08,
+                             period: 10, phase: 2, opacityRange: 0.65...0.85,
+                             rotationAmplitude: 0.35),
+                    // 第二光泽带：错相位反向（绸面多处反光）
+                    SkinBlob(innerColor: NSColor(srgbRed: 0.95, green: 0.8, blue: 0.98, alpha: 0.7),
+                             center: CGPoint(x: 0.68, y: 0.3),
+                             orbitRadius: CGPoint(x: 0.11, y: 0.09), orbitPeriod: 12,
+                             orbitDirection: -1, orbitPhase: 2.6, radius: 0.48, squash: 0.32,
+                             toScale: 1.1, period: 12, phase: 7, opacityRange: 0.55...0.8,
                              rotationAmplitude: -0.3),
+                    // 阴影晕（同色系加深，亮面/哑面对比）
+                    SkinBlob(innerColor: NSColor(srgbRed: 0.24, green: 0.06, blue: 0.2, alpha: 0.45),
+                             center: CGPoint(x: 0.2, y: 0.2),
+                             orbitRadius: CGPoint(x: 0.06, y: 0.05), orbitPeriod: 22,
+                             orbitDirection: -1, orbitPhase: 3.4, radius: 0.5,
+                             toScale: 1.1, period: 20, phase: 9, opacityRange: 0.4...0.6),
                 ],
-                rings: [], decoration: .none, rotatingPalettes: nil)
+                rings: [], decoration: .none,
+                rotatingPalettes: nil,
+                baseAxis: .diagonal,
+                baseColorShift: SkinBackdropSpec.BaseColorShift(
+                    // 底色流动：深粉紫 ↔ 亮紫粉，缓慢往返（丝绸感灵魂——
+                    // 缎面光泽随角度的明暗变化）
+                    toColors: [NSColor(srgbRed: 0.62, green: 0.26, blue: 0.60, alpha: 1),
+                               NSColor(srgbRed: 0.50, green: 0.20, blue: 0.66, alpha: 1)],
+                    period: 16))
 
         case .wave:
             // 波浪：青色光团上下主导公转（纵向轨道大、横向小 = 起伏感），错相

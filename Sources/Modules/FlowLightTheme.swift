@@ -273,6 +273,18 @@ public final class FlowingGlassView: NSView {
             baseGradient.startPoint = CGPoint(x: 0.5, y: 0)   // colors[0] 在底部
             baseGradient.endPoint = CGPoint(x: 0.5, y: 1)
         }
+        // 底色颜色流动（丝绸感灵魂）：缓慢往返（15s 级）
+        if let shift = spec.baseColorShift, !reduceMotion {
+            let shiftAnim = CABasicAnimation(keyPath: "colors")
+            shiftAnim.fromValue = spec.baseColors.map(\.cgColor)
+            shiftAnim.toValue = shift.toColors.map(\.cgColor)
+            shiftAnim.duration = shift.period
+            shiftAnim.autoreverses = true
+            shiftAnim.repeatCount = .infinity
+            shiftAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            shiftAnim.beginTime = CACurrentMediaTime() - shift.period * 0.3
+            baseGradient.add(shiftAnim, forKey: "baseColorShift")
+        }
 
         // field 渐隐遮罩容器（官方 colorflow-field）：环+inField 光斑归入，边缘消融
         if let field = spec.fieldMask {
