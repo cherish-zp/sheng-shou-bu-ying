@@ -27,7 +27,7 @@ final class GeneralSettingsPaneView: NSView {
 
         // 网格平铺（用户定案：不能一行一个竖排到底——右侧全空、整体太高）：
         // 3 列 NSGridView，列宽均匀铺满面板宽度
-        let moduleGrid = makeGrid(views: moduleRegistry.modules.map(makeModuleRow), columns: 3)
+        let moduleGrid = makeGrid(views: moduleRegistry.modules.map(makeModuleRow), columns: 2)
         let moduleBox = makeGroupBox(title: "功能模块", content: moduleGrid)
 
         var toolViews: [NSView] = ToolRegistry.shared.tools.map(makeToolRow)
@@ -64,23 +64,9 @@ final class GeneralSettingsPaneView: NSView {
         ])
     }
 
-    /// NSGridView 平铺：views 按 columns 切行，列宽均匀（xPlacement .fill 铺满）。
-    private func makeGrid(views: [NSView], columns: Int) -> NSGridView {
-        var rows: [[NSView]] = []
-        for chunk in stride(from: 0, to: views.count, by: max(columns, 1)) {
-            let slice = Array(views[chunk..<min(chunk + columns, views.count)])
-            if slice.count < columns, !rows.isEmpty {
-                rows[rows.count - 1].append(contentsOf: slice)   // 尾行并入末行（不留孤行）
-            } else {
-                rows.append(slice)
-            }
-        }
-        let grid = NSGridView(views: rows)
-        grid.xPlacement = .fill
-        grid.rowSpacing = 8
-        grid.columnSpacing = 8
-        grid.translatesAutoresizingMaskIntoConstraints = false
-        return grid
+    /// 网格平铺（公共 GridBuilder：与快捷键页统一「多列平铺铺满」语言）。
+    private func makeGrid(views: [NSView], columns: Int) -> NSView {
+        GridBuilder.make(views: views, columns: columns)
     }
 
     private func makeModuleRow(module: AppModule) -> NSView {

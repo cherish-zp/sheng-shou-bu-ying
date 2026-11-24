@@ -77,29 +77,20 @@ final class HotkeySettingsPaneView: NSView {
         modifierContent.spacing = 8
         let modifierBox = makeGroupBox(title: "主修饰键", content: modifierContent)
 
-        // 13 个功能行：分类色圆点 + 功能名 + 组合键按钮 + × 清除
-        var rows: [NSView] = []
-        for entry in HotkeyPreferences.catalog {
-            rows.append(makeFunctionRow(entry))
-        }
-        let rowsStack = NSStackView(views: rows)
-        rowsStack.orientation = .vertical
-        rowsStack.alignment = .leading
-        rowsStack.spacing = 6
-        rowsStack.translatesAutoresizingMaskIntoConstraints = false
-        for row in rows {
-            row.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
-        }
+        // 13 个功能项：分类色圆点 + 功能名 + 组合键按钮 + × 清除
+        // —— 2 列网格平铺（用户定案：单列竖排中段空隙太大，多列铺满）
+        let functionViews = HotkeyPreferences.catalog.map(makeFunctionRow)
+        let rowsGrid = GridBuilder.make(views: functionViews, columns: 2)
 
         let rowsCard = NSView()
         UITheme.styleCard(rowsCard)
         rowsCard.translatesAutoresizingMaskIntoConstraints = false
-        rowsCard.addSubview(rowsStack)
+        rowsCard.addSubview(rowsGrid)
         NSLayoutConstraint.activate([
-            rowsStack.topAnchor.constraint(equalTo: rowsCard.topAnchor, constant: 12),
-            rowsStack.bottomAnchor.constraint(equalTo: rowsCard.bottomAnchor, constant: -12),
-            rowsStack.leadingAnchor.constraint(equalTo: rowsCard.leadingAnchor, constant: 12),
-            rowsStack.trailingAnchor.constraint(equalTo: rowsCard.trailingAnchor, constant: -12),
+            rowsGrid.topAnchor.constraint(equalTo: rowsCard.topAnchor, constant: 12),
+            rowsGrid.bottomAnchor.constraint(equalTo: rowsCard.bottomAnchor, constant: -12),
+            rowsGrid.leadingAnchor.constraint(equalTo: rowsCard.leadingAnchor, constant: 12),
+            rowsGrid.trailingAnchor.constraint(equalTo: rowsCard.trailingAnchor, constant: -12),
         ])
 
         conflictLabel = NSTextField(wrappingLabelWithString: "")
@@ -192,10 +183,6 @@ final class HotkeySettingsPaneView: NSView {
         titleLabel.textColor = UITheme.textPrimary
         titleLabel.lineBreakMode = .byClipping
 
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-
         let bindingButton = NSButton(title: "", target: self, action: #selector(bindingClicked(_:)))
         bindingButton.bezelStyle = .rounded
         bindingButton.identifier = NSUserInterfaceItemIdentifier(entry.id)
@@ -209,7 +196,8 @@ final class HotkeySettingsPaneView: NSView {
         clearButton.translatesAutoresizingMaskIntoConstraints = false
         clearButton.widthAnchor.constraint(equalToConstant: 20).isActive = true
 
-        let row = NSStackView(views: [dot, titleLabel, spacer, bindingButton, clearButton])
+        // spacer 移除：平铺列宽由 NSGridView 均分，名称与按钮紧凑成组
+        let row = NSStackView(views: [dot, titleLabel, bindingButton, clearButton])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 8

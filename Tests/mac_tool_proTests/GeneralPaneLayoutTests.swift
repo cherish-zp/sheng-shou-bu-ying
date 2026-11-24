@@ -47,8 +47,8 @@ final class GeneralPaneLayoutTests: XCTestCase {
             }
         }
         let maxRowWidth = rows.map(\.count).max() ?? 0
-        XCTAssertGreaterThanOrEqual(maxRowWidth, 3,
-            "同一行至少平铺 3 个开关（实际最多 \(maxRowWidth) 个/行）——单列竖排已废弃")
+        XCTAssertGreaterThanOrEqual(maxRowWidth, 2,
+            "同一行至少平铺 2 个开关（实际最多 \(maxRowWidth) 个/行）——单列竖排已废弃")
     }
 
     /// 排满 + 右边对齐：内容 trailing 必须恒等于右边界 -28（不得再用 ≤ 留白）。

@@ -249,3 +249,73 @@ final class HotkeySettingsLogicTests: XCTestCase {
         return nil
     }
 }
+
+// MARK: - 快捷键功能列表横向平铺（用户验收：一个功能占一行、中间空太多——
+// 应多列平铺铺满，与通用页同语言）
+
+extension HotkeySettingsLogicTests {
+
+    /// 功能绑定按钮横向平铺：同一水平行（±3pt）至少 2 个绑定按钮。
+    func test_hotkeyPane_bindingButtons_tiledInColumns() {
+        let window = makeSettingsWindow()
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        guard let pane = window.contentView?.subviews.compactMap({ $0 as? NSSplitView }).first?.arrangedSubviews[3],
+              pane is HotkeySettingsPaneView else {
+            return XCTFail("未找到快捷键面板")
+        }
+        var buttons: [(id: String, frame: NSRect)] = []
+        func walk(_ view: NSView) {
+            if let button = view as? NSButton, let id = button.identifier?.rawValue,
+               HotkeyPreferences.catalog.contains(where: { $0.id == id }),
+               button.superview != nil {
+                buttons.append((id, pane.convert(button.frame, from: button.superview)))
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(pane)
+
+        XCTAssertEqual(buttons.count, 13, "13 个功能绑定按钮")
+        // 按 y 聚类分行（AppKit y 向上，同一行按钮的 minY 相近）
+        var rows: [[NSRect]] = []
+        for frame in buttons.map(\.frame).sorted(by: { $0.maxY > $1.maxY }) {
+            if var row = rows.last, abs(row[0].maxY - frame.maxY) < 3 {
+                row.append(frame); rows[rows.count - 1] = row
+            } else {
+                rows.append([frame])
+            }
+        }
+        let maxPerRow = rows.map(\.count).max() ?? 0
+        XCTAssertGreaterThanOrEqual(maxPerRow, 2,
+            "同一行至少平铺 2 个功能项（实际最多 \(maxPerRow) 个/行）——单列竖排已废弃")
+    }
+
+    /// 平铺收益：功能卡高度收紧（2 列 7 行 ≈ 260pt 内；旧 13 行 ≈ 380pt+）。
+    func test_hotkeyPane_rowsCard_compactHeight() {
+        let window = makeSettingsWindow()
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        guard let pane = window.contentView?.subviews.compactMap({ $0 as? NSSplitView }).first?.arrangedSubviews[3] else {
+            return XCTFail("未找到快捷键面板")
+        }
+        // 找功能卡（styleCard 的普通 NSView，含 13 绑定按钮的最大卡片）
+        var cards: [(height: CGFloat, buttons: Int)] = []
+        func walk(_ view: NSView) {
+            var count = 0
+            func countBindings(_ v: NSView) {
+                if let b = v as? NSButton, let id = b.identifier?.rawValue,
+                   HotkeyPreferences.catalog.contains(where: { $0.id == id }) { count += 1 }
+                v.subviews.forEach(countBindings)
+            }
+            countBindings(view)
+            if count >= 13 { cards.append((view.frame.height, count)) }
+            view.subviews.forEach(walk)
+        }
+        walk(pane)
+        guard let card = cards.min(by: { $0.height < $1.height }) else {
+            return XCTFail("未找到功能卡")
+        }
+        XCTAssertLessThanOrEqual(card.height, 280,
+            "功能卡平铺后高度应 ≤280pt（实际 \(card.height)）")
+    }
+}
