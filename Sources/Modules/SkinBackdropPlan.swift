@@ -162,11 +162,15 @@ public struct SkinStarField: Equatable {
     public let durationRange: ClosedRange<Double>
     /// 穿越向量（相对面板；量级 ≥1.2 画布——流过整个背景）。
     public let travel: CGPoint
+    /// 星点尺寸范围（pt，视星等分层：亮星取上界）。
+    public let sizeRange: ClosedRange<CGFloat>
 
     public init(count: Int, color: NSColor, glowColor: NSColor,
-                durationRange: ClosedRange<Double>, travel: CGPoint) {
+                durationRange: ClosedRange<Double>, travel: CGPoint,
+                sizeRange: ClosedRange<CGFloat> = 1.6...4.6) {
         self.count = count; self.color = color; self.glowColor = glowColor
         self.durationRange = durationRange; self.travel = travel
+        self.sizeRange = sizeRange
     }
 }
 
@@ -501,7 +505,8 @@ public extension SkinThemeID {
                     color: NSColor(srgbRed: 0.96, green: 0.95, blue: 1.0, alpha: 0.9),
                     glowColor: NSColor(srgbRed: 0.66, green: 0.58, blue: 1.0, alpha: 0.35),
                     durationRange: 30...85,
-                    travel: CGPoint(x: -1.35, y: -0.95))),   // 向左下缓缓流过整个画布
+                    travel: CGPoint(x: -1.35, y: -0.95),
+                    sizeRange: 1.6...4.6)),                  // 星等分层：亮星 4.6pt
                 rotatingPalettes: nil)
 
         case .meteor:

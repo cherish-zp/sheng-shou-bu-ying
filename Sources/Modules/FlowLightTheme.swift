@@ -305,21 +305,29 @@ public final class FlowingGlassView: NSView {
             container.addSublayer(grid)
             decorationLayers.append(grid)
         case .stars(let field):
+            // 星等分层（视星等共识：少数醒目亮星+多数暗星，每等亮度 2.512×）：
+            // bright = index%5==0（20%）；尺寸沿 sizeRange 内插（黄金比例确定性散点）
             for index in 0..<field.count {
                 let dot = CALayer()
                 let golden = CGFloat(index) * 0.6180339887
                 let x = (golden + 0.13 * CGFloat(index % 5)).truncatingRemainder(dividingBy: 1)
                 let y = ((golden * 1.37) + 0.29 * CGFloat(index % 3)).truncatingRemainder(dividingBy: 1)
+                let isBright = index % 5 == 0
+                let spread = CGFloat(index % 6) / 5
+                var size = field.sizeRange.lowerBound
+                    + (field.sizeRange.upperBound - field.sizeRange.lowerBound) * spread
+                if isBright { size = field.sizeRange.upperBound }
                 dot.backgroundColor = field.color.cgColor
-                dot.cornerRadius = 1.5
-                // 官方双层辉光：白晕 + 紫晕（shadow 模拟外圈紫晕）
+                dot.cornerRadius = size / 2
+                // 辉光分层：亮星强光晕撑存在感，暗星弱光晕
                 dot.shadowColor = field.glowColor.cgColor
-                dot.shadowRadius = 6
-                dot.shadowOpacity = 0.7
+                dot.shadowRadius = isBright ? 10 : 5
+                dot.shadowOpacity = 0.8
                 dot.shadowOffset = .zero
                 dot.opacity = 0.45   // 闪烁区间中值：重挂空窗不闪暗
                 dot.name = "star-\(index)"
                 dot.setValue(NSValue(point: NSPoint(x: x, y: y)), forKey: "skinAnchor")
+                dot.setValue(NSNumber(value: Double(size)), forKey: "starSize")
                 container.addSublayer(dot)
                 decorationLayers.append(dot)
             }
@@ -409,7 +417,8 @@ public final class FlowingGlassView: NSView {
                 guard case .stars = spec.decoration else { break }
                 if let anchor = layer.value(forKey: "skinAnchor") as? NSValue {
                     let p = anchor.pointValue
-                    layer.bounds = CGRect(x: 0, y: 0, width: 3, height: 3)
+                    let size = (layer.value(forKey: "starSize") as? NSNumber)?.doubleValue ?? 2.4
+                    layer.bounds = CGRect(x: 0, y: 0, width: size, height: size)
                     layer.position = CGPoint(x: bounds.width * CGFloat(p.x),
                                              y: bounds.height * CGFloat(p.y))
                 }
@@ -684,10 +693,12 @@ public final class FlowingGlassView: NSView {
                                              initialBeginTime: path.beginTime) { path }
             }
 
-            // 闪烁：独立 opacity 呼吸（透明度与移动解耦）
+            // 闪烁：独立 opacity 呼吸（与移动解耦）；星等分层亮度
+            // ——亮星呼吸到满亮（一等星观感），暗星弱呼吸
+            let isBright = index % 5 == 0
             let twinkle = CABasicAnimation(keyPath: "opacity")
-            twinkle.fromValue = 0.18
-            twinkle.toValue = 0.72
+            twinkle.fromValue = isBright ? 0.55 : 0.25
+            twinkle.toValue = isBright ? 1.0 : 0.7
             twinkle.duration = duration / 8
             twinkle.autoreverses = true
             twinkle.repeatCount = .infinity

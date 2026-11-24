@@ -503,3 +503,77 @@ extension FlowLightThemeTests {
             String(format: "下亮上暗（地平线 %.3f vs 天顶 %.3f）——仰视大气渐变", horizonLum, zenithLum))
     }
 }
+
+// MARK: - 星等分层（用户验收：星点太小太暗像灰尘——真实星空是
+// 少数醒目亮星 + 多数暗星的分层结构，视星等每差一级亮度差 2.512×）
+
+extension FlowLightThemeTests {
+
+    private struct StarProbe {
+        var size: CGFloat
+        var twinkleTo: Double
+        var shadowRadius: CGFloat
+        var entry: CGPoint
+    }
+
+    /// 收集全部星点的分层参数（size/twinkle/辉光/进入点）。
+    private func probeStars(_ skin: SkinThemeID, width: CGFloat = 400, height: CGFloat = 300) -> [StarProbe] {
+        let glass = FlowingGlassView(skin: skin)
+        glass.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        glass.layoutSubtreeIfNeeded()
+        var probes: [StarProbe] = []
+        func walk(_ layer: CALayer) {
+            guard let name = layer.value(forKey: "name") as? String, name.hasPrefix("star-") else {
+                layer.sublayers?.forEach(walk); return
+            }
+            let twinkle = layer.animation(forKey: "starTwinkle") as? CABasicAnimation
+            probes.append(StarProbe(
+                size: layer.bounds.width,
+                twinkleTo: (twinkle?.toValue as? NSNumber)?.doubleValue ?? 0,
+                shadowRadius: layer.shadowRadius,
+                entry: (layer.animation(forKey: "starSweep") as? CAKeyframeAnimation)
+                    .flatMap { ($0.values as? [NSValue])?.first?.pointValue } ?? .zero))
+            layer.sublayers?.forEach(walk)
+        }
+        walk(glass.layer!)
+        return probes
+    }
+
+    /// 尺寸分层：最大星 ≥3.5pt、最小星 ≤2.2pt——不再均匀一片（灰尘感根源）。
+    func test_starTiers_sizeSpread() {
+        let probes = probeStars(.stardust)
+        XCTAssertGreaterThanOrEqual(probes.count, 12)
+        let maxSize = probes.map(\.size).max() ?? 0
+        let minSize = probes.map(\.size).min() ?? 0
+        XCTAssertGreaterThanOrEqual(maxSize, 3.5, "必须有醒目亮星（最大 \(maxSize)pt）")
+        XCTAssertLessThanOrEqual(minSize, 2.2, "必须有远景暗星（最小 \(minSize)pt）")
+    }
+
+    /// 亮度分层：亮星呼吸到 ≥0.95、暗星上界 ≤0.75（Pogson 亮度阶梯）。
+    func test_starTiers_brightnessSpread() {
+        let probes = probeStars(.stardust)
+        let maxTo = probes.map(\.twinkleTo).max() ?? 0
+        let minTo = probes.map(\.twinkleTo).max() == nil ? 0 : probes.map(\.twinkleTo).min() ?? 0
+        XCTAssertGreaterThanOrEqual(maxTo, 0.95, "亮星必须呼吸到满亮（实际 \(maxTo)）")
+        XCTAssertLessThanOrEqual(minTo, 0.75, "暗星不得与亮星同亮（实际 \(minTo)）")
+    }
+
+    /// 辉光分层：亮星辉光半径 ≥9、暗星 ≤6（辉光撑起存在感）。
+    func test_starTiers_glowSpread() {
+        let probes = probeStars(.stardust)
+        let maxGlow = probes.map(\.shadowRadius).max() ?? 0
+        let minGlow = probes.map(\.shadowRadius).min() ?? 0
+        XCTAssertGreaterThanOrEqual(maxGlow, 9, "亮星辉光必须强（实际 \(maxGlow)）")
+        XCTAssertLessThanOrEqual(minGlow, 6, "暗星辉光必须弱（实际 \(minGlow)）")
+    }
+
+    /// 分层关联性：尺寸最大的星必须同时是最亮的（星等一致性——大而亮的才像一等星）。
+    func test_starTiers_sizeCorrelatesBrightness() {
+        let probes = probeStars(.stardust).sorted { $0.size > $1.size }
+        XCTAssertGreaterThanOrEqual(probes.count, 4)
+        XCTAssertGreaterThanOrEqual(probes[0].twinkleTo, 0.95,
+            "最大的星必须是最亮的星（星等一致）")
+        XCTAssertGreaterThanOrEqual(probes[0].shadowRadius, probes.last!.shadowRadius,
+            "最大的星辉光不得弱于最小的星")
+    }
+}
