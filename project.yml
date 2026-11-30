@@ -80,6 +80,7 @@ targets:
       - path: Sources/App/Screenshot/PinContextMenu.swift
       - path: Sources/App/Screenshot/PinStore.swift
       - path: Sources/App/Screenshot/ScreenCaptureService.swift
+      - path: Sources/App/Screenshot/ScreenshotFeedbackPresenter.swift
       - path: Sources/App/DiagLog.swift
     settings:
       base:

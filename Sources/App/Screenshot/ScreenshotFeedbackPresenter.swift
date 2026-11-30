@@ -69,6 +69,14 @@ final class ScreenshotFeedbackPresenter {
         hideWorkItem?.cancel()
         hideWorkItem = nil
 
+        // 连续展示时旧面板立即退场：重建面板模式下旧引用即将被覆盖、hideWorkItem
+        // 已取消——不杀会留下 alpha=1 的孤儿永驻屏幕（真机实证：连续两次复制后
+        // Toast 残留桌面）
+        if let old = toastPanel {
+            old.alphaValue = 0
+            old.orderOut(nil)
+        }
+
         // 每次重建面板：宽度随文案自适应，重建成本远低于动态约束更新
         let panel = makeToastPanel(text: text, clickable: clickHandler != nil)
         toastPanel = panel
@@ -183,8 +191,11 @@ final class ScreenshotFeedbackPresenter {
             context.duration = Spec.fadeOutDuration
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
-            guard let self = self, self.toastPanel === panel, panel.alphaValue == 0 else { return }
+        }, completionHandler: {
+            // 无条件落盘：不得读 alphaValue 做守卫——macOS 26 上动画可能被系统
+            // 跳过，alpha 保持 1 导致 orderOut 永不执行、Toast 永久残留
+            // （CopyToastPresenter 真机实证：屏上堆积十几个 alpha=1 面板）
+            panel.alphaValue = 0
             panel.orderOut(nil)
         })
     }
