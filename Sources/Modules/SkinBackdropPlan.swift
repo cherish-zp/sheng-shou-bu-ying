@@ -21,6 +21,9 @@ public struct SkinBlob: Equatable {
     public let orbitDirection: CGFloat
     /// 公转初始角（弧度）。
     public let orbitPhase: Double
+    /// 复合轨道次级摆幅（相对轨道半径；0 = 纯椭圆公转）。>0 时位置 = 主椭圆 + 反向 3:2
+    /// 次级小圆（外摆线）：光斑沿轨道忽快忽慢地「游移」，整环 2 圈闭合——摆脱钟表式匀速圆周。
+    public let orbitWobble: CGFloat
     /// 半径（相对 max(宽,高)）。
     public let radius: CGFloat
     /// 纵向压扁比例（>1 纵向拉长：官方流光 size 2.1/1.2）。
@@ -42,16 +45,24 @@ public struct SkinBlob: Equatable {
     public let blendScreen: Bool
     /// 官方「流光团」标记（三团主光，28/36/44s 公转）。
     public let isFlow: Bool
+    /// 色相流动（度）：光斑 inner/mid 色相往返偏移本值（0 = 颜色恒定）。同色系内小幅流动
+    /// （15–25°）让整片光斑的颜色缓缓「淌」起来——低对比皮肤可感知流动的主要来源。
+    /// 带调色板轮换（rotatingPalettes）的皮肤不挂（轮换会整体替换 contents）。
+    public let hueShift: CGFloat
+    /// 色相流动单程时长（秒）。
+    public let huePeriod: Double
 
     public init(innerColor: NSColor, midColor: NSColor? = nil, midLocation: CGFloat = 0.33,
                 center: CGPoint = CGPoint(x: 0.5, y: 0.5),
                 orbitRadius: CGPoint = .zero, orbitPeriod: Double = 0,
                 orbitDirection: CGFloat = 1, orbitPhase: Double = 0,
+                orbitWobble: CGFloat = 0,
                 radius: CGFloat, squash: CGFloat = 1,
                 fromScale: CGFloat = 1, toScale: CGFloat = 1.08, period: Double,
                 phase: Double = 0, opacityRange: ClosedRange<CGFloat> = 0.55...0.9,
                 rotationAmplitude: CGFloat = 0, inField: Bool = false,
-                blendScreen: Bool = false, isFlow: Bool = false) {
+                blendScreen: Bool = false, isFlow: Bool = false,
+                hueShift: CGFloat = 0, huePeriod: Double = 10) {
         self.innerColor = innerColor
         self.midColor = midColor
         self.midLocation = midLocation
@@ -60,6 +71,7 @@ public struct SkinBlob: Equatable {
         self.orbitPeriod = orbitPeriod
         self.orbitDirection = orbitDirection
         self.orbitPhase = orbitPhase
+        self.orbitWobble = orbitWobble
         self.radius = radius
         self.squash = squash
         self.fromScale = fromScale
@@ -71,6 +83,8 @@ public struct SkinBlob: Equatable {
         self.inField = inField
         self.blendScreen = blendScreen
         self.isFlow = isFlow
+        self.hueShift = hueShift
+        self.huePeriod = huePeriod
     }
 }
 
@@ -98,13 +112,16 @@ public struct SkinRing: Equatable {
     /// 整段 morph 单程时长（秒，alternate 往返）。
     public let period: Double
     public let phase: Double
+    /// 连续单向循环（false = 官方 alternate 往返）。true 时旋转关键帧首末须相差整圈
+    /// （conic 一周才自洽，如 [0, 360]），线性匀速、永不回头；缩放/平移关键帧首末自动闭合。
+    public let continuous: Bool
 
     public init(conicColors: [NSColor], startAngleDegrees: CGFloat,
                 innerRadius: CGFloat, outerRadius: CGFloat, alpha: CGFloat,
                 maskStops: [CGFloat],
                 rotationDegrees: [CGFloat], scaleX: [CGFloat], scaleY: [CGFloat],
                 translations: [CGPoint]? = nil, blendScreen: Bool = false,
-                period: Double, phase: Double = 0) {
+                period: Double, phase: Double = 0, continuous: Bool = false) {
         self.conicColors = conicColors
         self.startAngleDegrees = startAngleDegrees
         self.innerRadius = innerRadius
@@ -118,6 +135,7 @@ public struct SkinRing: Equatable {
         self.blendScreen = blendScreen
         self.period = period
         self.phase = phase
+        self.continuous = continuous
     }
 }
 
@@ -160,7 +178,8 @@ public struct SkinStarField: Equatable {
     public let glowColor: NSColor
     /// 穿越时长范围（秒，per-star 在此区间分层——视差）。
     public let durationRange: ClosedRange<Double>
-    /// 穿越向量（相对面板；量级 ≥1.2 画布——流过整个背景）。
+    /// 穿越向量（相对面板；量级 ≥1.2 画布——流过整个背景）。.zero = 原地闪烁不穿越
+    /// （真实星空：恒星不漂移，只有大气闪烁）。
     public let travel: CGPoint
     /// 星点尺寸范围（pt，视星等分层：亮星取上界）。
     public let sizeRange: ClosedRange<CGFloat>
@@ -221,12 +240,16 @@ public struct SkinBackdropSpec: Equatable {
     }
     /// 上下暗角（官方 art:after：顶部/底部压暗给内容让层次；自上而下色标）。
     public let vignette: [NSColor]?
+    /// 叠加装饰（与 decoration 并存，nil = 无）：流星皮肤 = 流星 + 闪烁星点。
+    /// 主装饰保持「每皮肤一种」的映射契约，叠加装饰只做补充。
+    public let overlayDecoration: SkinDecoration?
 
     init(baseColors: [NSColor], blobs: [SkinBlob], rings: [SkinRing],
          decoration: SkinDecoration, rotatingPalettes: [[NSColor]]? = nil,
          fieldMask: FieldMask? = nil, vignette: [NSColor]? = nil,
          baseAxis: SkinGradientAxis = .diagonal,
-         baseColorShift: SkinBackdropSpec.BaseColorShift? = nil) {
+         baseColorShift: SkinBackdropSpec.BaseColorShift? = nil,
+         overlayDecoration: SkinDecoration? = nil) {
         self.baseColors = baseColors
         self.baseAxis = baseAxis
         self.baseColorShift = baseColorShift
@@ -236,6 +259,7 @@ public struct SkinBackdropSpec: Equatable {
         self.rotatingPalettes = rotatingPalettes
         self.fieldMask = fieldMask
         self.vignette = vignette
+        self.overlayDecoration = overlayDecoration
     }
 }
 
