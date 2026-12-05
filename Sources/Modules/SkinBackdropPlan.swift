@@ -56,12 +56,12 @@ public struct SkinBlob: Equatable {
                 center: CGPoint = CGPoint(x: 0.5, y: 0.5),
                 orbitRadius: CGPoint = .zero, orbitPeriod: Double = 0,
                 orbitDirection: CGFloat = 1, orbitPhase: Double = 0,
-                orbitWobble: CGFloat = 0,
                 radius: CGFloat, squash: CGFloat = 1,
                 fromScale: CGFloat = 1, toScale: CGFloat = 1.08, period: Double,
                 phase: Double = 0, opacityRange: ClosedRange<CGFloat> = 0.55...0.9,
                 rotationAmplitude: CGFloat = 0, inField: Bool = false,
                 blendScreen: Bool = false, isFlow: Bool = false,
+                orbitWobble: CGFloat = 0,
                 hueShift: CGFloat = 0, huePeriod: Double = 10) {
         self.innerColor = innerColor
         self.midColor = midColor
@@ -71,7 +71,6 @@ public struct SkinBlob: Equatable {
         self.orbitPeriod = orbitPeriod
         self.orbitDirection = orbitDirection
         self.orbitPhase = orbitPhase
-        self.orbitWobble = orbitWobble
         self.radius = radius
         self.squash = squash
         self.fromScale = fromScale
@@ -83,6 +82,7 @@ public struct SkinBlob: Equatable {
         self.inField = inField
         self.blendScreen = blendScreen
         self.isFlow = isFlow
+        self.orbitWobble = orbitWobble
         self.hueShift = hueShift
         self.huePeriod = huePeriod
     }
@@ -273,19 +273,36 @@ public extension SkinThemeID {
                 baseColors: [NSColor(srgbRed: 0.02, green: 0.02, blue: 0.028, alpha: 1),
                              NSColor(srgbRed: 0.04, green: 0.03, blue: 0.07, alpha: 1)],
                 blobs: [
+                    // 流动性补强（帧差 0.4–0.8 原本不可感）：轨道放大提速 + 外摆线游移
+                    // + 同色系色相流动（品红↔紫红，两斑反向错频）
                     SkinBlob(innerColor: NSColor(srgbRed: 0.78, green: 0.10, blue: 0.55, alpha: 0.55),
                              center: CGPoint(x: 0.16, y: 0.74),
-                             orbitRadius: CGPoint(x: 0.07, y: 0.05), orbitPeriod: 22,
+                             orbitRadius: CGPoint(x: 0.11, y: 0.08), orbitPeriod: 14,
                              orbitPhase: 0.4, radius: 0.52, toScale: 1.1, period: 16,
-                             phase: 2, opacityRange: 0.75...1.0, rotationAmplitude: 0.14),
+                             phase: 2, opacityRange: 0.75...1.0, rotationAmplitude: 0.14,
+                             orbitWobble: 0.38, hueShift: 18, huePeriod: 10),
                     SkinBlob(innerColor: NSColor(srgbRed: 0.35, green: 0.25, blue: 0.9, alpha: 0.3),
                              center: CGPoint(x: 0.72, y: 0.64),
-                             orbitRadius: CGPoint(x: 0.06, y: 0.06), orbitPeriod: 26,
+                             orbitRadius: CGPoint(x: 0.09, y: 0.09), orbitPeriod: 18,
                              orbitDirection: -1, orbitPhase: 2.2, radius: 0.44,
                              toScale: 1.08, period: 19, phase: 6, opacityRange: 0.7...1.0,
-                             rotationAmplitude: -0.1),
+                             rotationAmplitude: -0.1,
+                             orbitWobble: 0.36, hueShift: -18, huePeriod: 9),
                 ],
-                rings: [], decoration: .none, rotatingPalettes: nil)
+                rings: [
+                    // 星云漩涡环：同色系 conic 连续单向整圈（42s/圈），宽羽化淡环
+                    // 给近黑底一片缓慢流动的「星云」——低对比皮肤的第二流动源
+                    SkinRing(conicColors: [
+                        NSColor(srgbRed: 0.78, green: 0.10, blue: 0.55, alpha: 1),
+                        NSColor(srgbRed: 0.45, green: 0.18, blue: 0.78, alpha: 1),
+                        NSColor(srgbRed: 0.35, green: 0.25, blue: 0.90, alpha: 1),
+                        NSColor(srgbRed: 0.78, green: 0.10, blue: 0.55, alpha: 1),
+                    ], startAngleDegrees: 210, innerRadius: 0.34, outerRadius: 0.92, alpha: 0.26,
+                       maskStops: [0.0, 0.44, 0.58, 1.0],
+                       rotationDegrees: [0, 360], scaleX: [1], scaleY: [1],
+                       period: 42, continuous: true),
+                ],
+                decoration: .none, rotatingPalettes: nil)
 
         case .aurora:
             // 极光：青绿幕帘绕中心缓慢公转（垂落摆动 = 椭圆长轴旋转 + 公转错相）
@@ -300,18 +317,21 @@ public extension SkinThemeID {
                              orbitRadius: CGPoint(x: 0.1, y: 0.07), orbitPeriod: 13,
                              orbitPhase: 0.8, radius: 0.62, squash: 0.62, toScale: 1.1,
                              period: 11, phase: 3, opacityRange: 0.5...0.85,
-                             rotationAmplitude: 0.12),
+                             rotationAmplitude: 0.12,
+                             orbitWobble: 0.3, hueShift: 10, huePeriod: 9),
                     SkinBlob(innerColor: NSColor(srgbRed: 0.14, green: 0.74, blue: 0.58, alpha: 0.5),
                              center: CGPoint(x: 0.24, y: 0.24),
                              orbitRadius: CGPoint(x: 0.08, y: 0.06), orbitPeriod: 16,
                              orbitDirection: -1, orbitPhase: 2.6, radius: 0.5, squash: 0.7,
                              toScale: 1.12, period: 14, phase: 7.5, opacityRange: 0.4...0.7,
-                             rotationAmplitude: -0.1),
+                             rotationAmplitude: -0.1,
+                             orbitWobble: 0.3, hueShift: -10, huePeriod: 11),
                     SkinBlob(innerColor: NSColor(srgbRed: 0.36, green: 0.92, blue: 0.55, alpha: 0.3),
                              center: CGPoint(x: 0.84, y: 0.66),
                              orbitRadius: CGPoint(x: 0.06, y: 0.09), orbitPeriod: 11,
                              orbitPhase: 4.4, radius: 0.34, toScale: 1.15, period: 9,
-                             phase: 1.2, opacityRange: 0.28...0.55),
+                             phase: 1.2, opacityRange: 0.28...0.55,
+                             orbitWobble: 0.3, hueShift: 8, huePeriod: 8),
                 ],
                 rings: [], decoration: .none, rotatingPalettes: nil)
 
@@ -442,19 +462,28 @@ public extension SkinThemeID {
                 baseColors: [NSColor(srgbRed: 0.16, green: 0.05, blue: 0.08, alpha: 1),
                              NSColor(srgbRed: 0.28, green: 0.11, blue: 0.11, alpha: 1)],
                 blobs: [
+                    // 流动性补强（帧差 0.6–1.0）：公转提速 + 轨道放大 + 游移 + 橙↔玫红
+                    // 同色系色相流动
                     SkinBlob(innerColor: NSColor(srgbRed: 1.0, green: 0.522, blue: 0.157, alpha: 0.5),
                              midColor: NSColor(srgbRed: 1.0, green: 0.141, blue: 0.494, alpha: 0.4),
                              center: CGPoint(x: 0.72, y: 0.66),
-                             orbitRadius: CGPoint(x: 0.1, y: 0.07), orbitPeriod: 18,
+                             orbitRadius: CGPoint(x: 0.13, y: 0.09), orbitPeriod: 12,
                              orbitPhase: 1.1, radius: 0.5, toScale: 0.88, period: 16,
-                             phase: 4, opacityRange: 0.4...0.6),
+                             phase: 4, opacityRange: 0.4...0.6,
+                             orbitWobble: 0.4, hueShift: 16, huePeriod: 8),
                     SkinBlob(innerColor: NSColor(srgbRed: 0.95, green: 0.72, blue: 0.55, alpha: 0.35),
                              center: CGPoint(x: 0.25, y: 0.35),
-                             orbitRadius: CGPoint(x: 0.09, y: 0.08), orbitPeriod: 24,
+                             orbitRadius: CGPoint(x: 0.11, y: 0.10), orbitPeriod: 15,
                              orbitDirection: -1, orbitPhase: 3.0, radius: 0.45,
-                             toScale: 1.1, period: 20, phase: 9, opacityRange: 0.35...0.55),
+                             toScale: 1.1, period: 20, phase: 9, opacityRange: 0.35...0.55,
+                             orbitWobble: 0.4, hueShift: -14, huePeriod: 10),
                 ],
-                rings: [], decoration: .none, rotatingPalettes: nil)
+                rings: [], decoration: .none, rotatingPalettes: nil,
+                // 底色呼吸：深暖底 ↔ 略亮略偏橙（每通道差 ≤0.08，18s 往返）
+                baseColorShift: SkinBackdropSpec.BaseColorShift(
+                    toColors: [NSColor(srgbRed: 0.22, green: 0.09, blue: 0.10, alpha: 1),
+                               NSColor(srgbRed: 0.34, green: 0.17, blue: 0.13, alpha: 1)],
+                    period: 18))
 
         case .ribbon:
             // 丝带·绸缎质感（丝绸配方调研）：中饱和深底 + 缎面高光带沿丝带
@@ -469,14 +498,14 @@ public extension SkinThemeID {
                              orbitRadius: CGPoint(x: 0.14, y: 0.08), orbitPeriod: 9,
                              orbitPhase: 0.8, radius: 0.55, squash: 0.28, toScale: 1.08,
                              period: 10, phase: 2, opacityRange: 0.65...0.85,
-                             rotationAmplitude: 0.35),
+                             rotationAmplitude: 0.35, orbitWobble: 0.25),
                     // 第二光泽带：错相位反向（绸面多处反光）
                     SkinBlob(innerColor: NSColor(srgbRed: 0.95, green: 0.8, blue: 0.98, alpha: 0.7),
                              center: CGPoint(x: 0.68, y: 0.3),
                              orbitRadius: CGPoint(x: 0.11, y: 0.09), orbitPeriod: 12,
                              orbitDirection: -1, orbitPhase: 2.6, radius: 0.48, squash: 0.32,
                              toScale: 1.1, period: 12, phase: 7, opacityRange: 0.55...0.8,
-                             rotationAmplitude: -0.3),
+                             rotationAmplitude: -0.3, orbitWobble: 0.25),
                     // 阴影晕（同色系加深，亮面/哑面对比）
                     SkinBlob(innerColor: NSColor(srgbRed: 0.24, green: 0.06, blue: 0.2, alpha: 0.45),
                              center: CGPoint(x: 0.2, y: 0.2),
@@ -505,17 +534,20 @@ public extension SkinThemeID {
                              center: CGPoint(x: 0.25, y: 0.5),
                              orbitRadius: CGPoint(x: 0.04, y: 0.12), orbitPeriod: 9,
                              orbitPhase: 0.3, radius: 0.42, toScale: 1.17, period: 10,
-                             phase: 1, opacityRange: 0.45...0.7),
+                             phase: 1, opacityRange: 0.45...0.7,
+                             orbitWobble: 0.35, hueShift: 12, huePeriod: 9),
                     SkinBlob(innerColor: NSColor(srgbRed: 0.15, green: 0.7, blue: 0.9, alpha: 0.5),
                              center: CGPoint(x: 0.55, y: 0.4),
                              orbitRadius: CGPoint(x: 0.05, y: 0.1), orbitPeriod: 12,
                              orbitDirection: -1, orbitPhase: 2.1, radius: 0.4,
-                             toScale: 1.1, period: 13, phase: 5, opacityRange: 0.4...0.65),
+                             toScale: 1.1, period: 13, phase: 5, opacityRange: 0.4...0.65,
+                             orbitWobble: 0.35, hueShift: -10, huePeriod: 12),
                     SkinBlob(innerColor: NSColor(srgbRed: 0.3, green: 0.9, blue: 0.85, alpha: 0.45),
                              center: CGPoint(x: 0.82, y: 0.5),
                              orbitRadius: CGPoint(x: 0.04, y: 0.09), orbitPeriod: 14,
                              orbitPhase: 4.2, radius: 0.36, toScale: 1.12, period: 12,
-                             phase: 8, opacityRange: 0.35...0.6),
+                             phase: 8, opacityRange: 0.35...0.6,
+                             orbitWobble: 0.35, hueShift: 10, huePeriod: 10),
                 ],
                 rings: [], decoration: .none, rotatingPalettes: nil)
 
@@ -529,12 +561,14 @@ public extension SkinThemeID {
                              center: CGPoint(x: 0.2, y: 0.3),
                              orbitRadius: CGPoint(x: 0.08, y: 0.06), orbitPeriod: 16,
                              orbitPhase: 1.6, radius: 0.5, toScale: 1.08, period: 14,
-                             phase: 2, opacityRange: 0.5...0.85),
+                             phase: 2, opacityRange: 0.5...0.85,
+                             orbitWobble: 0.35, hueShift: 15, huePeriod: 9),
                     SkinBlob(innerColor: NSColor(srgbRed: 0.35, green: 0.24, blue: 0.8, alpha: 0.3),
                              center: CGPoint(x: 0.75, y: 0.65),
                              orbitRadius: CGPoint(x: 0.06, y: 0.06), orbitPeriod: 20,
                              orbitDirection: -1, orbitPhase: 3.9, radius: 0.42,
-                             toScale: 1.1, period: 17, phase: 7, opacityRange: 0.4...0.7),
+                             toScale: 1.1, period: 17, phase: 7, opacityRange: 0.4...0.7,
+                             orbitWobble: 0.35, hueShift: -15, huePeriod: 11),
                 ],
                 rings: [],
                 decoration: .grid(lineColor: NSColor(srgbRed: 0.55, green: 0.42, blue: 1.0, alpha: 0.30),
@@ -547,23 +581,38 @@ public extension SkinThemeID {
                 baseColors: [NSColor(srgbRed: 0.031, green: 0.028, blue: 0.086, alpha: 1),
                              NSColor(srgbRed: 0.22, green: 0.13, blue: 0.38, alpha: 1)],
                 blobs: [
-                    SkinBlob(innerColor: NSColor(srgbRed: 0.42, green: 0.33, blue: 0.9, alpha: 0.45),
+                    // 流动性补强（帧差 0.4–0.8 原本不可感）：轨道放大提速 + 游移 +
+                    // 靛↔紫↔品红同色系色相流动
+                    SkinBlob(innerColor: NSColor(srgbRed: 0.42, green: 0.33, blue: 0.9, alpha: 0.5),
                              center: CGPoint(x: 0.3, y: 0.55),
-                             orbitRadius: CGPoint(x: 0.08, y: 0.05), orbitPeriod: 16,
-                             orbitPhase: 2.0, radius: 0.45, toScale: 1.1, period: 14,
-                             phase: 3, opacityRange: 0.35...0.55),
-                    SkinBlob(innerColor: NSColor(srgbRed: 0.55, green: 0.4, blue: 0.95, alpha: 0.4),
+                             orbitRadius: CGPoint(x: 0.12, y: 0.08), orbitPeriod: 11,
+                             orbitPhase: 2.0, radius: 0.5, toScale: 1.1, period: 14,
+                             phase: 3, opacityRange: 0.35...0.55,
+                             orbitWobble: 0.4, hueShift: 20, huePeriod: 8),
+                    SkinBlob(innerColor: NSColor(srgbRed: 0.55, green: 0.4, blue: 0.95, alpha: 0.46),
                              center: CGPoint(x: 0.74, y: 0.3),
-                             orbitRadius: CGPoint(x: 0.06, y: 0.06), orbitPeriod: 19,
-                             orbitDirection: -1, orbitPhase: 4.1, radius: 0.38,
-                             toScale: 1.12, period: 17, phase: 9, opacityRange: 0.3...0.5),
+                             orbitRadius: CGPoint(x: 0.09, y: 0.09), orbitPeriod: 14,
+                             orbitDirection: -1, orbitPhase: 4.1, radius: 0.42,
+                             toScale: 1.12, period: 17, phase: 9, opacityRange: 0.3...0.5,
+                             orbitWobble: 0.4, hueShift: -18, huePeriod: 10),
                 ],
-                rings: [],
+                rings: [
+                    // 星云漩涡环：靛/紫/品红 conic 连续整圈（40s），宽羽化淡环
+                    SkinRing(conicColors: [
+                        NSColor(srgbRed: 0.35, green: 0.25, blue: 0.90, alpha: 1),
+                        NSColor(srgbRed: 0.55, green: 0.40, blue: 0.95, alpha: 1),
+                        NSColor(srgbRed: 0.85, green: 0.30, blue: 0.80, alpha: 1),
+                        NSColor(srgbRed: 0.35, green: 0.25, blue: 0.90, alpha: 1),
+                    ], startAngleDegrees: 40, innerRadius: 0.32, outerRadius: 0.94, alpha: 0.24,
+                       maskStops: [0.0, 0.42, 0.58, 1.0],
+                       rotationDegrees: [0, 360], scaleX: [1], scaleY: [1],
+                       period: 40, continuous: true),
+                ],
                 decoration: .stars(SkinStarField(
-                    count: 20,
+                    count: 24,
                     color: NSColor(srgbRed: 0.96, green: 0.95, blue: 1.0, alpha: 0.9),
                     glowColor: NSColor(srgbRed: 0.66, green: 0.58, blue: 1.0, alpha: 0.35),
-                    durationRange: 30...85,
+                    durationRange: 26...62,
                     travel: CGPoint(x: -1.35, y: -0.95),
                     sizeRange: 1.6...4.6)),                  // 星等分层：亮星 4.6pt
                 rotatingPalettes: nil)
@@ -576,23 +625,27 @@ public extension SkinThemeID {
                 baseColors: [NSColor(srgbRed: 0.114, green: 0.204, blue: 0.408, alpha: 1),   // #1d3468 地平线
                              NSColor(srgbRed: 0.039, green: 0.071, blue: 0.188, alpha: 1)],  // #0a1230 天顶
                 blobs: [
-                    // 银河微光带：横宽纵窄的斜带（压扁+旋转 34°），居中天区不侵天顶
+                    // 银河微光带：横宽纵窄的斜带（压扁+旋转 34°），居中天区不侵天顶。
+                    // 流动性补强：色相同色系流动 + 游移（构图/配色钉死不动，见契约测试）
                     SkinBlob(innerColor: NSColor(srgbRed: 0.72, green: 0.76, blue: 0.92, alpha: 0.08),
                              center: CGPoint(x: 0.38, y: 0.5),
                              orbitRadius: CGPoint(x: 0.03, y: 0.03), orbitPeriod: 30,
                              orbitPhase: 1.2, radius: 0.55, squash: 0.35, toScale: 1.06,
                              period: 26, phase: 4, opacityRange: 0.8...1.0,
-                             rotationAmplitude: 0.6),
+                             rotationAmplitude: 0.6,
+                             orbitWobble: 0.3, hueShift: 12, huePeriod: 12),
                     // 地平线蓝白辉光（大气亮带，贴底横带）
                     SkinBlob(innerColor: NSColor(srgbRed: 0.28, green: 0.46, blue: 0.85, alpha: 0.4),
                              center: CGPoint(x: 0.5, y: 0.06), radius: 0.55, squash: 0.5,
-                             toScale: 1.08, period: 20, phase: 6, opacityRange: 0.7...0.95),
+                             toScale: 1.08, period: 20, phase: 6, opacityRange: 0.7...0.95,
+                             hueShift: 15, huePeriod: 10),
                     // 高层夜雾微光（缓慢公转，给天空层次，不侵天顶）
                     SkinBlob(innerColor: NSColor(srgbRed: 0.16, green: 0.26, blue: 0.58, alpha: 0.3),
                              center: CGPoint(x: 0.32, y: 0.45),
                              orbitRadius: CGPoint(x: 0.08, y: 0.05), orbitPeriod: 20,
                              orbitPhase: 2.4, radius: 0.38, toScale: 1.1, period: 18,
-                             phase: 5, opacityRange: 0.5...0.8),
+                             phase: 5, opacityRange: 0.5...0.8,
+                             orbitWobble: 0.35, hueShift: 14, huePeriod: 11),
                 ],
                 rings: [],
                 decoration: .meteors([
@@ -610,7 +663,16 @@ public extension SkinThemeID {
                                      cycle: 11.9, delay: 8.6),
                 ]),
                 rotatingPalettes: nil,
-                baseAxis: .vertical)   // 下（地平线亮）→ 上（天顶深）
+                baseAxis: .vertical,   // 下（地平线亮）→ 上（天顶深）
+                // 叠加装饰：原地闪烁的星点（恒星不漂移——真实星空只有大气闪烁；
+                // 2–4s 眨眼周期安静地亮，与 6 条错峰流星并存）
+                overlayDecoration: .stars(SkinStarField(
+                    count: 20,
+                    color: NSColor(srgbRed: 0.92, green: 0.94, blue: 1.0, alpha: 0.85),
+                    glowColor: NSColor(srgbRed: 0.62, green: 0.70, blue: 1.0, alpha: 0.30),
+                    durationRange: 16...32,
+                    travel: .zero,
+                    sizeRange: 1.4...3.6)))
         }
     }
 }

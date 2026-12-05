@@ -387,3 +387,312 @@ extension SkinBackdropPlanTests {
         XCTAssertGreaterThan(spacing, 0.02, "网格间距必须可辨")
     }
 }
+
+// MARK: - 流动源契约（验收标准：「打开后，背景色彩缓缓流动」）
+//
+// 离屏帧差实测（600×400，每秒平均帧差 /255）：丝带 3.0、幻彩流光 2.9、网格 2.8、极光 1.2–1.5、
+// 波浪 1.0–1.2、渐变 0.6–1.0、静谧 0.4–0.5、星尘 0.4、流星 0.2——后四张基本看不出在动。
+// 规格侧补强：每张皮肤至少两种互相独立的「流动源」（轨道游移 / 色相流动 / 连续环 /
+// 会动的装饰 / 底色流动），低对比三张（静谧/星尘/渐变）逐光斑定向加强。
+
+extension SkinBackdropPlanTests {
+
+    /// 装饰层自身是否位移（网格平移 / 星点穿越 / 流星划过）。
+    /// 原地闪烁的星场（travel == .zero）只眨眼不位移，不计入流动源。
+    private func decorationMoves(_ decoration: SkinDecoration) -> Bool {
+        switch decoration {
+        case .grid: return true
+        case .stars(let field): return field.travel != .zero
+        case .meteors: return true
+        case .none: return false
+        }
+    }
+
+    /// 规格里的流动源清单（每类计一个）：能让人眼看出「在动」的独立机制。
+    private func flowSources(_ spec: SkinBackdropSpec) -> Set<String> {
+        var sources: Set<String> = []
+        if spec.blobs.contains(where: { $0.orbitWobble >= 0.25 }) { sources.insert("轨道游移") }
+        if spec.blobs.contains(where: { abs($0.hueShift) >= 10 }) { sources.insert("色相流动") }
+        if spec.rings.contains(where: { $0.continuous }) { sources.insert("连续环") }
+        let overlayMoves = spec.overlayDecoration.map { self.decorationMoves($0) } ?? false
+        if self.decorationMoves(spec.decoration) || overlayMoves { sources.insert("装饰流动") }
+        if spec.baseColorShift != nil { sources.insert("底色流动") }
+        return sources
+    }
+
+    /// sRGB 四分量（钉死配色用：按颜色值比对，不依赖 NSColor 的创建色彩空间）。
+    private func srgbComponents(_ color: NSColor) -> [CGFloat] {
+        let converted = color.usingColorSpace(.sRGB) ?? color
+        return [converted.redComponent, converted.greenComponent,
+                converted.blueComponent, converted.alphaComponent]
+    }
+
+    /// 除幻彩流光（官方 1:1，帧差 2.9 已达标）外，每张皮肤至少 2 个独立流动源——
+    /// 单一来源在低对比皮肤上不够可感，两种叠加才稳妥。
+    func test_specs_allSkins_havePerceptibleFlowSources() {
+        for skin in SkinThemeID.allCases where skin != .prismaticFlow {
+            let sources = flowSources(skin.backdropSpec)
+            XCTAssertGreaterThanOrEqual(
+                sources.count, 2,
+                "\(skin.rawValue) 流动源不足（\(sources.sorted().joined(separator: " + "))）——打开后须看得出色彩在流")
+        }
+    }
+
+    /// 低对比三张（静谧/星尘/渐变，帧差 0.4–1.0）定向补强：每个光斑都同时带轨道游移与
+    /// 色相流动，公转周期 ≤18s（原先 16–26s 的慢公转在面板尺度上近乎静止）。
+    func test_lowMotionSkins_boosted() {
+        for skin in [SkinThemeID.calm, .stardust, .gradient] {
+            let blobs = skin.backdropSpec.blobs
+            XCTAssertFalse(blobs.isEmpty, "\(skin.rawValue) 至少一个光斑")
+            for (index, blob) in blobs.enumerated() {
+                XCTAssertGreaterThanOrEqual(blob.orbitWobble, 0.25,
+                    "\(skin.rawValue) blob-\(index) 轨道游移不足（\(blob.orbitWobble)）")
+                XCTAssertGreaterThanOrEqual(abs(blob.hueShift), 10,
+                    "\(skin.rawValue) blob-\(index) 色相流动不足（\(blob.hueShift)°）")
+                XCTAssertLessThanOrEqual(blob.orbitPeriod, 18,
+                    "\(skin.rawValue) blob-\(index) 公转过慢（\(blob.orbitPeriod)s）")
+            }
+        }
+    }
+
+    /// 星云漩涡环（静谧/星尘）：恰一个、连续单向整圈、慢（30–60s/圈）、淡（α ≤0.35，
+    /// 不抢文字）、conic 同色系首尾相接（≥3 色）、无形变（scaleX/scaleY 各单值）、宽羽化。
+    func test_nebulaSwirlRings() {
+        for skin in [SkinThemeID.calm, .stardust] {
+            let spec = skin.backdropSpec
+            XCTAssertEqual(spec.rings.count, 1, "\(skin.rawValue) 应恰有一个星云漩涡环")
+            guard let ring = spec.rings.first else { continue }
+            XCTAssertTrue(ring.continuous, "\(skin.rawValue) 漩涡环必须连续单向旋转")
+            XCTAssertEqual(ring.rotationDegrees, [0, 360], "\(skin.rawValue) 漩涡环首末相差整圈")
+            XCTAssertTrue((30...60).contains(ring.period),
+                          "\(skin.rawValue) 漩涡环须缓慢（实际 \(ring.period)s）")
+            XCTAssertLessThanOrEqual(ring.alpha, 0.35,
+                                     "\(skin.rawValue) 漩涡环过浓（α=\(ring.alpha)）")
+            XCTAssertGreaterThanOrEqual(ring.conicColors.count, 3, "\(skin.rawValue) conic 至少三色")
+            XCTAssertEqual(ring.conicColors.first, ring.conicColors.last,
+                           "\(skin.rawValue) conic 必须首尾相接")
+            XCTAssertEqual(ring.scaleX.count, 1, "\(skin.rawValue) 漩涡环不做横向形变")
+            XCTAssertEqual(ring.scaleY.count, 1, "\(skin.rawValue) 漩涡环不做纵向形变")
+            let stops = ring.maskStops
+            guard stops.count == 4 else {
+                XCTFail("\(skin.rawValue) 环带羽化须四段（实际 \(stops)）"); continue
+            }
+            XCTAssertEqual(stops, stops.sorted(), "\(skin.rawValue) 羽化 stops 须递增")
+            XCTAssertLessThan(stops[2] - stops[1], (stops[1] - stops[0]) + (stops[3] - stops[2]),
+                             "\(skin.rawValue) 须宽羽化（平台窄于两侧羽化带）")
+        }
+    }
+
+    /// 流星（用户已验收「草地仰视」的配色与构图）：这轮只加流动、不动画面——
+    /// 底色（地平线 #1d3468 → 天顶 #0a1230）与垂直轴向钉死，银河带/地平线辉光/夜雾的
+    /// 颜色与位置钉死；主装饰仍是 6 条流星；叠加装饰 = 原地闪烁的星点（恒星不漂移：
+    /// travel 为零，18–24 颗，闪烁时长 12–40s）。
+    func test_meteor_overlayTwinklingStars() {
+        let spec = SkinThemeID.meteor.backdropSpec
+        // 钉死用户验收的配色：底色两色 + 垂直轴（下亮上暗）
+        let pinnedBase: [[CGFloat]] = [
+            [0.114, 0.204, 0.408, 1],   // #1d3468 地平线
+            [0.039, 0.071, 0.188, 1],   // #0a1230 天顶
+        ]
+        XCTAssertEqual(spec.baseColors.count, pinnedBase.count, "流星底渐变 = 地平线 + 天顶两色")
+        for (index, expected) in pinnedBase.enumerated() where index < spec.baseColors.count {
+            let actual = srgbComponents(spec.baseColors[index])
+            for channel in 0..<min(actual.count, expected.count) {
+                XCTAssertEqual(actual[channel], expected[channel], accuracy: 0.001,
+                               "流星底色 \(index) 第 \(channel) 通道被改动（用户验收配色不得变）")
+            }
+        }
+        XCTAssertEqual(spec.baseAxis, .vertical, "流星底渐变必须垂直（地平线亮 → 天顶暗）")
+        // 银河带 / 地平线辉光 / 夜雾：中心与主色钉死（只许加流动，不许改构图）
+        let pinnedBlobs: [(center: CGPoint, color: [CGFloat])] = [
+            (CGPoint(x: 0.38, y: 0.5), [0.72, 0.76, 0.92, 0.08]),   // 银河微光带
+            (CGPoint(x: 0.5, y: 0.06), [0.28, 0.46, 0.85, 0.4]),    // 地平线蓝白辉光
+            (CGPoint(x: 0.32, y: 0.45), [0.16, 0.26, 0.58, 0.3]),   // 高层夜雾
+        ]
+        XCTAssertEqual(spec.blobs.count, pinnedBlobs.count, "流星天空 = 银河带 + 地平线辉光 + 夜雾")
+        for (index, pinned) in pinnedBlobs.enumerated() where index < spec.blobs.count {
+            XCTAssertEqual(spec.blobs[index].center, pinned.center,
+                           "流星 blob-\(index) 位置被改动（用户验收构图不得变）")
+            let actual = srgbComponents(spec.blobs[index].innerColor)
+            for channel in 0..<min(actual.count, pinned.color.count) {
+                XCTAssertEqual(actual[channel], pinned.color[channel], accuracy: 0.001,
+                               "流星 blob-\(index) 主色第 \(channel) 通道被改动（用户验收配色不得变）")
+            }
+        }
+
+        guard case .meteors(let streaks) = spec.decoration else {
+            return XCTFail("流星主装饰必须是流星")
+        }
+        XCTAssertEqual(streaks.count, 6, "主装饰仍是 6 条错峰流星")
+
+        guard case .stars(let overlay)? = spec.overlayDecoration else {
+            return XCTFail("流星必须有叠加星点（travel 为零的原地闪烁星场）")
+        }
+        XCTAssertEqual(overlay.travel, .zero, "叠加星点是恒星：原地闪烁不穿越")
+        XCTAssertTrue((18...24).contains(overlay.count),
+                      "叠加星点数量须在 18–24（实际 \(overlay.count)）")
+        XCTAssertTrue((12...40).contains(overlay.durationRange.lowerBound),
+                      "闪烁时长下限须在 12–40s（实际 \(overlay.durationRange.lowerBound)）")
+        XCTAssertTrue((12...40).contains(overlay.durationRange.upperBound),
+                      "闪烁时长上限须在 12–40s（实际 \(overlay.durationRange.upperBound)）")
+    }
+
+    /// 渐变底色呼吸：暖色底缓慢往返（约 18s），目标色比原色略亮、略偏橙——
+    /// 每通道差 ≤0.08（底色定性不变：仍是深暖底），且明度变化可感知（>0.03）。
+    func test_gradient_baseColorShift_gentleWarmBreath() {
+        let spec = SkinThemeID.gradient.backdropSpec
+        guard let shift = spec.baseColorShift else {
+            return XCTFail("渐变必须有底色流动（暖色底缓慢呼吸）")
+        }
+        XCTAssertEqual(shift.toColors.count, spec.baseColors.count, "目标色须与底渐变逐色对应")
+        XCTAssertTrue((12...24).contains(shift.period), "底色呼吸须缓慢（实际 \(shift.period)s）")
+        for (from, to) in zip(spec.baseColors, shift.toColors) {
+            let fromRGB = srgbComponents(from), toRGB = srgbComponents(to)
+            for channel in 0..<3 {
+                XCTAssertLessThanOrEqual(abs(toRGB[channel] - fromRGB[channel]), 0.08,
+                                         "底色第 \(channel) 通道变化过大（\(fromRGB[channel]) → \(toRGB[channel])）")
+            }
+            XCTAssertGreaterThan(luminance(to), luminance(from), "目标色须略亮于原色")
+        }
+        let fromLum = spec.baseColors.map { luminance($0) }.reduce(0, +) / Double(spec.baseColors.count)
+        let toLum = shift.toColors.map { luminance($0) }.reduce(0, +) / Double(shift.toColors.count)
+        XCTAssertGreaterThan(abs(fromLum - toLum), 0.03,
+            "底色呼吸须可感知（明度 \(fromLum) → \(toLum)）")
+    }
+
+    /// 全皮肤所有连续环：旋转关键帧首末恰差整圈（conic 一周才自洽），逐段等步进（线性匀速）。
+    func test_continuousRings_rotateFullTurn() {
+        var checked = 0
+        for skin in SkinThemeID.allCases {
+            for (index, ring) in skin.backdropSpec.rings.enumerated() where ring.continuous {
+                checked += 1
+                guard let first = ring.rotationDegrees.first, let last = ring.rotationDegrees.last,
+                      ring.rotationDegrees.count >= 2 else {
+                    XCTFail("\(skin.rawValue) 环 \(index) 连续环至少两个旋转关键帧"); continue
+                }
+                XCTAssertEqual(last - first, 360, "\(skin.rawValue) 环 \(index) 连续环首末须相差恰一圈")
+                let steps = zip(ring.rotationDegrees, ring.rotationDegrees.dropFirst()).map { $1 - $0 }
+                let expected = CGFloat(360) / CGFloat(steps.count)
+                XCTAssertTrue(steps.allSatisfy { abs($0 - expected) < 0.001 },
+                              "\(skin.rawValue) 环 \(index) 连续环须逐段等步进（实际 \(steps)）")
+            }
+        }
+        XCTAssertGreaterThanOrEqual(checked, 2,
+            "全皮肤至少应有静谧/星尘两个连续环（实际 \(checked)）——本测试不得空转")
+    }
+
+    /// 原地闪烁的星场（travel == .zero）须「安静地眨眼」：引擎以 duration/8 为闪烁周期，
+    /// 下限 /8 ≥ 1.5s（不是高频抖动）、上限 /8 ≤ 5s（不是恒亮）。
+    func test_inPlaceStars_twinkleSlowly() {
+        var checked = 0
+        for skin in SkinThemeID.allCases {
+            let spec = skin.backdropSpec
+            var fields: [SkinStarField] = []
+            if case .stars(let field) = spec.decoration { fields.append(field) }
+            if case .stars(let field)? = spec.overlayDecoration { fields.append(field) }
+            for field in fields where field.travel == .zero {
+                checked += 1
+                XCTAssertGreaterThanOrEqual(field.durationRange.lowerBound / 8, 1.5,
+                    "\(skin.rawValue) 原地星点闪烁过快（下限 \(field.durationRange.lowerBound)s）")
+                XCTAssertLessThanOrEqual(field.durationRange.upperBound / 8, 5,
+                    "\(skin.rawValue) 原地星点闪烁过慢（上限 \(field.durationRange.upperBound)s）")
+            }
+        }
+        XCTAssertGreaterThanOrEqual(checked, 1, "流星应有原地闪烁的叠加星场——本测试不得空转")
+    }
+
+    /// 色相只在同色系内流动（|hueShift| ≤ 25°：是「淌」不是变彩虹），单程须缓慢；
+    /// 调色板轮换皮肤（幻彩流光）不挂色相流动——轮换整体替换 contents，色相流动不生效。
+    func test_hueShift_staysInFamily() {
+        for skin in SkinThemeID.allCases {
+            let spec = skin.backdropSpec
+            for (index, blob) in spec.blobs.enumerated() {
+                XCTAssertLessThanOrEqual(abs(blob.hueShift), 25,
+                    "\(skin.rawValue) blob-\(index) 色相偏移超出同色系（\(blob.hueShift)°）")
+                if spec.rotatingPalettes != nil {
+                    XCTAssertEqual(blob.hueShift, 0,
+                                   "\(skin.rawValue) 带调色板轮换，不得挂色相流动")
+                }
+                if blob.hueShift != 0 {
+                    XCTAssertTrue((6...15).contains(blob.huePeriod),
+                                  "\(skin.rawValue) blob-\(index) 色相流动须缓慢（单程 \(blob.huePeriod)s）")
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 缩略图叠加装饰（外观卡片：叠加装饰也要静态成像，否则流星卡看不到星点）
+
+extension SkinBackdropPlanTests {
+
+    /// 卡片尺寸的缩略图（168×64，同 SkinCardView），走一遍 layout 让层树成像。
+    private func renderedThumb(_ skin: SkinThemeID) -> SkinThumbView {
+        let thumb = SkinThumbView(skin: skin)
+        thumb.frame = NSRect(x: 0, y: 0, width: 168, height: 64)
+        thumb.layoutSubtreeIfNeeded()
+        thumb.layout()
+        return thumb
+    }
+
+    /// 层树里 star- 开头的星点层，按序号排序。
+    private func starLayers(in root: CALayer) -> [CALayer] {
+        var found: [(Int, CALayer)] = []
+        func walk(_ layer: CALayer) {
+            if let name = layer.name, name.hasPrefix("star-") {
+                found.append((Int(name.dropFirst("star-".count)) ?? 0, layer))
+            }
+            layer.sublayers?.forEach(walk)
+        }
+        walk(root)
+        return found.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+
+    /// 引擎 installDecoration 的星点采样（黄金比例确定性散点 + 星等分层尺寸）——
+    /// 缩略图静态成像必须与之同式，卡片上的星点位置/大小才与真实皮肤一致。
+    private func engineStarSample(_ index: Int, field: SkinStarField)
+        -> (x: CGFloat, y: CGFloat, size: CGFloat) {
+        let golden = CGFloat(index) * 0.6180339887
+        let x = (golden + 0.13 * CGFloat(index % 5)).truncatingRemainder(dividingBy: 1)
+        let y = ((golden * 1.37) + 0.29 * CGFloat(index % 3)).truncatingRemainder(dividingBy: 1)
+        let spread = CGFloat(index % 6) / 5
+        var size = field.sizeRange.lowerBound
+            + (field.sizeRange.upperBound - field.sizeRange.lowerBound) * spread
+        if index % 5 == 0 { size = field.sizeRange.upperBound }   // 亮星取上界
+        return (x, y, size)
+    }
+
+    /// 流星缩略图：叠加星点必须静态成像（数量 = 叠加星场 count），位置/大小与引擎散点同式；
+    /// 星尘主装饰星点照常成像；其余皮肤没有星点装饰，缩略图不得出现星点层。
+    func test_thumb_meteorShowsOverlayStars_othersNone() {
+        guard case .stars(let overlay)? = SkinThemeID.meteor.backdropSpec.overlayDecoration else {
+            return XCTFail("流星必须有叠加星点装饰")
+        }
+        let meteorThumb = renderedThumb(.meteor)
+        let bounds = meteorThumb.bounds
+        let stars = starLayers(in: meteorThumb.layer!)
+        XCTAssertEqual(stars.count, overlay.count, "流星缩略图必须成像全部叠加星点")
+        for (index, layer) in stars.enumerated() {
+            let sample = engineStarSample(index, field: overlay)
+            XCTAssertEqual(layer.position.x, bounds.width * sample.x, accuracy: 0.01,
+                           "流星 star-\(index) 横向位置须与引擎散点一致")
+            XCTAssertEqual(layer.position.y, bounds.height * sample.y, accuracy: 0.01,
+                           "流星 star-\(index) 纵向位置须与引擎散点一致")
+            XCTAssertEqual(layer.bounds.width, sample.size, accuracy: 0.01,
+                           "流星 star-\(index) 尺寸须取 sizeRange")
+            XCTAssertEqual(layer.bounds.height, sample.size, accuracy: 0.01,
+                           "流星 star-\(index) 须为正圆星点")
+        }
+
+        guard case .stars(let field) = SkinThemeID.stardust.backdropSpec.decoration else {
+            return XCTFail("星尘必须有星点装饰")
+        }
+        XCTAssertEqual(starLayers(in: renderedThumb(.stardust).layer!).count, field.count,
+                       "星尘缩略图星点数量须等于星场 count")
+
+        for skin in SkinThemeID.allCases where skin != .meteor && skin != .stardust {
+            XCTAssertTrue(starLayers(in: renderedThumb(skin).layer!).isEmpty,
+                          "\(skin.rawValue) 缩略图不应出现星点层")
+        }
+    }
+}

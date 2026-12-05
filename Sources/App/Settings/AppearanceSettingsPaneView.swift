@@ -347,8 +347,17 @@ final class SkinThumbView: NSView {
             layer?.addSublayer(vignette)
         }
 
-        // 装饰层静态示意
-        switch spec.decoration {
+        // 装饰层静态示意（主装饰 + 叠加装饰——叠加不成像则流星卡看不到星点）
+        drawDecoration(spec.decoration, in: bounds)
+        if let overlay = spec.overlayDecoration {
+            drawDecoration(overlay, in: bounds)
+        }
+    }
+
+    /// 装饰静态成像（主装饰与叠加装饰共用）：网格线 / 星点（引擎 installDecoration
+    /// 同式散点与星等分层尺寸）/ 首条流星示意。
+    private func drawDecoration(_ decoration: SkinDecoration, in bounds: CGRect) {
+        switch decoration {
         case .grid(let color, let spacing, _):
             let grid = CAShapeLayer()
             grid.strokeColor = color.cgColor
@@ -370,17 +379,25 @@ final class SkinThumbView: NSView {
             grid.frame = bounds
             layer?.addSublayer(grid)
         case .stars(let field):
+            // 引擎 installDecoration 同式：黄金比例确定性散点 + 星等分层尺寸
+            // （亮星 index%5==0 取上界）——卡片星点与真实皮肤逐点一致
             for index in 0..<field.count {
                 let dot = CALayer()
                 let golden = CGFloat(index) * 0.6180339887
                 let x = (golden + 0.13 * CGFloat(index % 5)).truncatingRemainder(dividingBy: 1)
                 let y = ((golden * 1.37) + 0.29 * CGFloat(index % 3)).truncatingRemainder(dividingBy: 1)
+                let spread = CGFloat(index % 6) / 5
+                var size = field.sizeRange.lowerBound
+                    + (field.sizeRange.upperBound - field.sizeRange.lowerBound) * spread
+                if index % 5 == 0 { size = field.sizeRange.upperBound }
+                dot.name = "star-\(index)"
                 dot.backgroundColor = field.color.cgColor
                 dot.shadowColor = field.glowColor.cgColor
                 dot.shadowRadius = 4
                 dot.shadowOpacity = 0.8
-                dot.cornerRadius = 1
-                dot.frame = CGRect(x: bounds.width * x - 1, y: bounds.height * y - 1, width: 2, height: 2)
+                dot.cornerRadius = size / 2
+                dot.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+                dot.position = CGPoint(x: bounds.width * x, y: bounds.height * y)
                 layer?.addSublayer(dot)
             }
         case .meteors(let streaks):
