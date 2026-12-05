@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var moduleRegistry: AppModuleRegistry!
     private var screenshotModule: ScreenshotModule!
     private var transferShelfModule: TransferShelfModule!
+    private var ghostCursorModule: GhostCursorModule!
     private var portMonitorModule: PortMonitorModule!
     private var textToolkitWindowController: TextToolkitWindowController?
     private let qrReaderService = QRReaderService()
@@ -132,6 +133,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         moduleRegistry.register(transferShelfModule)
         if moduleRegistry.isEnabled(transferShelfModule.id) {
             transferShelfModule.start()
+        }
+
+        // 幽灵光标：overlay 跟随真实指针（App 内隐藏系统指针）；设置「通用」页开关启停
+        ghostCursorModule = GhostCursorModule()
+        moduleRegistry.register(ghostCursorModule)
+        if moduleRegistry.isEnabled(ghostCursorModule.id) {
+            ghostCursorModule.start()
         }
 
         moduleRegistry.register(ScreenRecordingModule())
@@ -489,6 +497,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 transferShelfModule.start()
             } else {
                 transferShelfModule.stop()
+            }
+        }
+        if id == ghostCursorModule.id {
+            if isEnabled {
+                ghostCursorModule.start()
+            } else {
+                ghostCursorModule.stop()
             }
         }
         rebuildMenu()
