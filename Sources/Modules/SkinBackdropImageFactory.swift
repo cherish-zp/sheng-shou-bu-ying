@@ -40,6 +40,36 @@ public enum SkinBackdropImageFactory {
         return ctx.makeImage()
     }
 
+    /// field 渐隐遮罩位图（正方形）：中心不透明，inner 起线性渐隐，inner+fade 处全透明。
+    /// 半径以位图内切圆为单位——配合 contentsGravity = .resize 拉伸到容器 bounds，
+    /// 即成「轴比 = 容器宽高比」的椭圆（半径相对容器内切椭圆），任意宽高比都随容器自适应。
+    /// 背景（真机实证）：CAGradientLayer .radial 直接作 mask 不渲染，遮罩必须走位图。
+    /// - Parameters:
+    ///   - inner: 全保留半径（相对容器内切椭圆，0...1）。
+    ///   - fade: 渐隐带宽（同上单位，inner → inner+fade 由不透明线性降到全透明）。
+    public static func fieldMaskImage(inner: CGFloat, fade: CGFloat, pixel: CGFloat = 512) -> CGImage? {
+        let size = Int(pixel)
+        guard size > 0, inner >= 0, fade > 0,
+              let ctx = CGContext(data: nil, width: size, height: size,
+                                  bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return nil
+        }
+        let center = CGPoint(x: pixel / 2, y: pixel / 2)
+        // 遮罩只取 alpha：白色 RGB + alpha 渐变（mask 层以 alpha 通道决定透过程度）
+        let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                  colors: [NSColor.white.cgColor,
+                                           NSColor.white.cgColor,
+                                           NSColor.white.withAlphaComponent(0).cgColor] as CFArray,
+                                  locations: [0, min(max(inner, 0), 1), min(max(inner + fade, 0), 1)])!
+        ctx.drawRadialGradient(gradient,
+                               startCenter: center, startRadius: 0,
+                               endCenter: center, endRadius: pixel / 2,
+                               options: [])
+        return ctx.makeImage()
+    }
+
     /// conic 彩环位图：conic 渐变整圆 + 径向 alpha 遮罩（官方环带四段 stops）。
     /// - Parameters:
     ///   - conicColors: 首尾相接的环带色。

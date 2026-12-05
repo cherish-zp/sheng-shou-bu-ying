@@ -78,12 +78,37 @@ final class SkinBackdropPlanTests: XCTestCase {
     }
 
     /// 幻彩流光 1:1：field 渐隐遮罩 + 上下暗角（官方 colorflow-field / art:after）。
+    /// 遮罩半径相对「面板内切椭圆」（轴比随面板宽高比）：全保留到 80%，到 100%（面板边缘）消融。
+    /// 官方值 40%→53%→72% 是相对 172% 宽 field 元素的最远角椭圆，换算到面板自身坐标落在
+    /// 面板之外；本引擎 field 容器就是面板，直接按面板内切椭圆取值（见 fieldMask 契约测试）。
     func test_prismaticFlow_fieldMaskAndVignette() {
         let spec = SkinThemeID.prismaticFlow.backdropSpec
-        XCTAssertEqual(spec.fieldMask?.inner ?? 0, 0.40, "官方 field 遮罩黑区起点 40%")
+        let mask = spec.fieldMask
+        XCTAssertEqual(mask?.inner ?? 0, 0.80, "field 遮罩全保留半径 = 面板内切椭圆的 80%")
+        XCTAssertEqual(mask?.fade ?? 0, 0.20, "field 遮罩渐隐带宽 = 面板内切椭圆的 20%")
         XCTAssertEqual(spec.vignette?.count ?? 0, 5, "官方暗角五段色标")
         let inField = spec.blobs.filter(\.inField).count
         XCTAssertEqual(inField, 3, "三团流光归入 field（环境光晕在外）")
+    }
+
+    /// field 遮罩几何契约（实测缺陷的另一半）：遮罩不能小到把环切没。
+    /// 1) 渐隐终点 ≤ 面板内切椭圆：面板四边处完全消融（有边缘渐隐）；
+    /// 2) 双彩环环带主体落在全保留区内：宽面板（宽 ≥ 高）上环带中心线的半径 ≤ inner，
+    ///    遮罩不削弱环带主体——此前按「半宽」当半径基准，透明边界只有 0.36 倍面板宽，
+    ///    丝带环环带半径 0.30–0.40 倍面板宽基本落在渐隐区外。
+    func test_prismaticFlow_fieldMask_keepsRingsInsideFullArea() {
+        let spec = SkinThemeID.prismaticFlow.backdropSpec
+        let mask = spec.fieldMask
+        XCTAssertGreaterThan(mask?.inner ?? 0, 0, "field 遮罩必须有全保留区")
+        XCTAssertGreaterThan(mask?.fade ?? 0, 0, "field 遮罩必须有渐隐带")
+        XCTAssertLessThanOrEqual((mask?.inner ?? 0) + (mask?.fade ?? 0), 1,
+                                 "渐隐终点不得超出面板内切椭圆——否则面板边缘不消融")
+        for (index, ring) in spec.rings.enumerated() {
+            // 环带中心线半径相对面板最大边；宽面板上最大边 = 宽，内切椭圆 x 半轴 = 宽/2
+            let bandMid = (ring.maskStops[1] + ring.maskStops[2]) / 2 * ring.outerRadius
+            XCTAssertLessThanOrEqual(bandMid * 2, mask?.inner ?? 0,
+                                     "环 \(index) 环带主体必须落在遮罩全保留区内（\(bandMid * 2) > \(mask?.inner ?? 0)）")
+        }
     }
 
     /// 官方流场团语义：透明度恒定（着色器系数 0.42/0.40/0.20）、呼吸缩放轻微。

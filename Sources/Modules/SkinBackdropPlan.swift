@@ -208,12 +208,13 @@ public struct SkinBackdropSpec: Equatable {
         }
     }
     public let baseColorShift: BaseColorShift?
-    /// field 渐隐遮罩（官方 colorflow-field：黑 40%→53%→透明 72%，nil = 无）。
+    /// field 渐隐遮罩（官方 colorflow-field 语义：环+光斑整体边缘消融，nil = 无）。
     public let fieldMask: FieldMask?
 
+    /// 半径均相对「面板内切椭圆」（轴比 = 面板宽高比），任意面板尺寸都随面板自适应。
     public struct FieldMask: Equatable {
-        public let inner: CGFloat   // 黑区起点（相对半径）
-        public let fade: CGFloat    // 渐隐带宽
+        public let inner: CGFloat   // 全保留半径（以内切椭圆为 1，以内完全不透明）
+        public let fade: CGFloat    // 渐隐带宽（inner → inner+fade 线性降到全透明）
         public init(inner: CGFloat, fade: CGFloat) {
             self.inner = inner; self.fade = fade
         }
@@ -397,7 +398,11 @@ public extension SkinThemeID {
                      NSColor(srgbRed: 0.95, green: 0.55, blue: 0.55, alpha: 0.45),
                      NSColor(srgbRed: 0.75, green: 0.4, blue: 0.9, alpha: 0.3)],
                 ],
-                fieldMask: SkinBackdropSpec.FieldMask(inner: 0.40, fade: 0.32),   // 官方黑 40%→72% 渐隐
+                // 面板内切椭圆 80%→100%：双彩环环带主体（外缘落在此椭圆 67%–107%）基本全保留，
+                // 流光/彩环到面板边缘恰好消融。官方值 40%→53%→72% 是相对 field 元素（比卡片
+                // 大 72%）的最远角椭圆，换算到面板自身坐标落在面板之外；本引擎 field 容器就是
+                // 面板，故直接按面板内切椭圆取值
+                fieldMask: SkinBackdropSpec.FieldMask(inner: 0.80, fade: 0.20),
                 vignette: [
                     // 官方 art:after 上下暗角（面板等比弱化）
                     NSColor(srgbRed: 0.031, green: 0.028, blue: 0.086, alpha: 0.55),

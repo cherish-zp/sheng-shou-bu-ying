@@ -278,8 +278,71 @@ extension FlowLightThemeTests {
             totalAngle += d
         }
         XCTAssertGreaterThan(abs(totalAngle), 2 * .pi * 0.9,
-                             "公转必须覆盖整圆（实际 \(abs(totalAngle) / .pi)π）")
+                             "公转必须覆盖整圈（实际 \(abs(totalAngle) / .pi)π）")
     }
+
+    /// 按名字深度查找子层。
+    private func layer(named name: String, in view: NSView) -> CALayer? {
+        func find(_ layer: CALayer) -> CALayer? {
+            if (layer.value(forKey: "name") as? String) == name { return layer }
+            for sub in layer.sublayers ?? [] {
+                if let hit = find(sub) { return hit }
+            }
+            return nil
+        }
+        return view.layer.flatMap(find)
+    }
+
+    /// 公转回绕必须无缝：关键帧首尾重合、每段等角。
+    /// 症状（实测）：采样写成 0..<72 只覆盖 355°，每圈末尾从第 72 点瞬跳回第 1 点——
+    /// 5° 弦长在 600×400 面板上是 2–5pt 的可见跳动（每 11–44s 一次，全皮肤所有光斑）。
+    /// CAKeyframeAnimation 的 repeat 直接从末值回到首值，末值必须就是首值。
+    func test_engine_orbitKeys_closeSeamlessly_noWrapJump() {
+        let size = CGSize(width: 600, height: 400)
+        var checked = 0
+        for skin in SkinThemeID.allCases {
+            let spec = skin.backdropSpec
+            let glass = FlowingGlassView(skin: skin)
+            glass.frame = NSRect(origin: .zero, size: size)
+            glass.layoutSubtreeIfNeeded()   // 触发 layout()：轨迹动画在尺寸就绪后挂载
+            for (index, blob) in spec.blobs.enumerated() where blob.orbitPeriod > 0 {
+                let drift = layer(named: "blob-\(index)", in: glass)?
+                    .animation(forKey: "skinDrift") as? CAKeyframeAnimation
+                guard let drift else {
+                    XCTFail("\(skin.rawValue) blob-\(index) 公转光斑必须挂 skinDrift"); continue
+                }
+                let values = (drift.values as? [NSValue])?.compactMap { $0.pointValue } ?? []
+                guard let first = values.first, let last = values.last, values.count >= 48 else {
+                    XCTFail("\(skin.rawValue) blob-\(index) 公转采样不足（\(values.count)）"); continue
+                }
+                checked += 1
+                let wrapGap = hypot(last.x - first.x, last.y - first.y)
+                XCTAssertLessThan(wrapGap, 0.01,
+                                  "\(skin.rawValue) blob-\(index) 回绕处首尾必须重合（跳变 \(wrapGap)pt）")
+                // 等角：以轨道中心为原点、按椭圆半轴归一化后，相邻采样的夹角恒等于
+                // 2π/(采样数−1)——即一圈恰好被 (采样数−1) 段等分、不多不少
+                let center = CGPoint(x: size.width * blob.center.x, y: size.height * blob.center.y)
+                let rx = size.width * abs(blob.orbitRadius.x)
+                let ry = size.height * abs(blob.orbitRadius.y)
+                let angles = values.map {
+                    atan2(($0.y - center.y) / ry, ($0.x - center.x) / rx)
+                }
+                let direction: Double = blob.orbitDirection >= 0 ? 1 : -1
+                let expectedStep = 2 * Double.pi / Double(values.count - 1)
+                var maxStepError = 0.0
+                for i in 0..<(values.count - 1) {
+                    var delta = angles[i + 1] - angles[i]
+                    if delta > .pi { delta -= 2 * .pi }
+                    if delta < -.pi { delta += 2 * .pi }
+                    maxStepError = max(maxStepError, abs(delta - direction * expectedStep))
+                }
+                XCTAssertLessThan(maxStepError, 0.002,
+                                  "\(skin.rawValue) blob-\(index) 公转每段必须等角（最大偏差 \(maxStepError)rad）")
+            }
+        }
+        XCTAssertGreaterThanOrEqual(checked, 12, "应覆盖全皮肤绝大多数光斑（实际 \(checked)）")
+    }
+
 
     /// 悬停涌动（官方文案「悬停时流光涌动」）：surge 提速后可恢复 1×。
     func test_engine_surge_speedsUpAndRestores() {
@@ -600,11 +663,13 @@ extension FlowLightThemeTests {
 extension FlowLightThemeTests {
 
     /// 换肤必须交叉过渡：旧皮肤内容层淡出（opacity→0 动画）、新内容层淡入
-    /// （0→1），不得硬切（硬切=跳跃感）。
+    /// （0→1），不得硬切（硬切=跳跃感）。前提是面板**在屏**（层树运行态）——
+    /// 隐藏态换肤无画面可过渡，走直接切换（见 test_skinApply_whileHidden_switchesDirectly）。
     func test_skinApply_crossfadesOldAndNewContent() throws {
         let glass = FlowingGlassView(skin: .calm)
         glass.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
         glass.layoutSubtreeIfNeeded()
+        glass.syncPauseStateForTesting(forceVisible: true)   // 无窗口 glass 初始是暂停态：先置运行态
 
         glass.apply(skin: .stardust)
         glass.layoutSubtreeIfNeeded()
@@ -668,14 +733,544 @@ extension FlowLightThemeTests {
         XCTAssertGreaterThanOrEqual(scroll.duration, 3)
         XCTAssertLessThanOrEqual(scroll.duration, 8)
         let values = (scroll.values as? [NSValue])?.compactMap { $0.pointValue } ?? []
-        XCTAssertEqual(values.count, 2, "位移关键帧 = 静止 → 一个间距")
-        // 位移恰好为整数个间距（布局里的 step）→ 回绕时图案重合=无缝
+        XCTAssertEqual(values.count, 2, "位移关键帧 = 起点 → 一个晶格矢量")
         guard values.count == 2 else { return }
-        let dx = abs(values[1].x - values[0].x)
-        let dy = abs(values[1].y - values[0].y)
+        guard case .grid(_, let spacing, let scrollPeriod) = SkinThemeID.grid.backdropSpec.decoration else {
+            return XCTFail("网格皮肤必须有网格装饰")
+        }
+        // position 是层中心的**绝对坐标**：起点必须是网格层自己的模型位（画布中心）——
+        // 此前写成 (0,0)→(step, 0.6·step) 绝对坐标，把网格层中心拖到面板左下角
+        XCTAssertEqual(values[0].x, grid.position.x, accuracy: 0.01,
+                       "平移起点必须是网格层模型位（实际 \((values[0].x, values[0].y))，模型位 \((grid.position.x, grid.position.y))）")
+        XCTAssertEqual(values[0].y, grid.position.y, accuracy: 0.01, "平移起点必须是网格层模型位")
+        // 位移必须是间距的整数倍晶格矢量 → 回绕时图案重合 = 无缝；间距取自网格层
+        let step = try XCTUnwrap(grid.value(forKey: "gridStep") as? NSNumber,
+                                 "网格层必须记录实际间距 gridStep").doubleValue
+        XCTAssertEqual(step, Double(max(spacing * min(glass.bounds.width, glass.bounds.height), 12)),
+                       accuracy: 0.01, "位移必须跟随布局间距")
+        let dx = values[1].x - values[0].x
+        let dy = values[1].y - values[0].y
         XCTAssertGreaterThan(dx + dy, 4, "位移必须可见（实际 \(dx)+\(dy)）")
+        for (axis, delta) in [("x", dx), ("y", dy)] {
+            let lattice = delta / step
+            XCTAssertEqual(lattice, lattice.rounded(), accuracy: 0.001,
+                           "\(axis) 位移必须是间距的整数倍（\(delta) / \(step) = \(lattice)）——否则回绕不无缝")
+        }
+        XCTAssertEqual(scroll.duration, scrollPeriod, accuracy: 0.001,
+                       "每个滚动周期恰好平移一个晶格矢量")
 
         let pulse = grid.animation(forKey: "gridPulse")
         XCTAssertNotNil(pulse, "网格线必须有霓虹脉动")
+    }
+
+    /// 渲染层树为 RGBA 字节（行 0 = 顶部）。render(in:) 只出模型态、不求值动画——
+    /// 需要动画周期内某一帧时，由测试把层摆到该帧的位置再渲染。
+    private func renderedRGBA(_ view: NSView) -> (width: Int, height: Int, pixels: [UInt8]) {
+        let width = Int(view.bounds.width), height = Int(view.bounds.height)
+        let count = width * height * 4
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: count, alignment: 16)
+        defer { buffer.deallocate() }
+        let context = CGContext(data: buffer, width: width, height: height, bitsPerComponent: 8,
+                                bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        view.layer!.render(in: context)
+        return (width, height, [UInt8](UnsafeRawBufferPointer(start: buffer, count: count)))
+    }
+
+    /// 把网格层中心摆到指定位置渲染：返回整图 + 线像素检出的竖线列 / 横线行。
+    /// 线像素 = 网格层开/关两幅渲染有差异的像素（底渐变与光斑两图相同，差异只来自网格线）。
+    private func gridProbe(_ glass: FlowingGlassView, grid: CALayer, at position: CGPoint)
+        -> (image: [UInt8], columns: [Int], rows: [Int]) {
+        let saved = grid.position
+        func set(_ block: () -> Void) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            block()
+            CATransaction.commit()
+        }
+        set { grid.position = position; grid.opacity = 1 }
+        let on = renderedRGBA(glass)
+        set { grid.opacity = 0 }
+        let off = renderedRGBA(glass)
+        set { grid.opacity = 1; grid.position = saved }
+
+        let width = on.width, height = on.height
+        // 一条贯通画布的竖线 / 横线：该列 / 行过半像素是线像素
+        var columnHits = [Int](repeating: 0, count: width)
+        var rowHits = [Int](repeating: 0, count: height)
+        on.pixels.withUnsafeBufferPointer { on in
+            off.pixels.withUnsafeBufferPointer { off in
+                var i = 0
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let p = i * 4
+                        i += 1
+                        let red = abs(Int(on[p]) - Int(off[p]))
+                        let green = abs(Int(on[p + 1]) - Int(off[p + 1]))
+                        let blue = abs(Int(on[p + 2]) - Int(off[p + 2]))
+                        if max(red, max(green, blue)) > 8 {
+                            columnHits[x] += 1
+                            rowHits[y] += 1
+                        }
+                    }
+                }
+            }
+        }
+        let columns = (0..<width).filter { columnHits[$0] > height / 2 }
+        let rows = (0..<height).filter { rowHits[$0] > width / 2 }
+        return (on.pixels, columns, rows)
+    }
+
+    /// 均匀线族覆盖断言：相邻线间距恒为一个间距（1pt 线落在整数坐标占两列，先归并），
+    /// 两侧边缘一个间距之内必有线。两条合起来即：面板内部任意位置到最近网格线 ≤ 半个间距；
+    /// 边缘留白 ≤ 一个间距（画布尺寸不是间距整数倍时，流动中边缘留白在 0…一个间距间变化，
+    /// 这是均匀网格的固有几何，与「大面积无网格线」的缺陷性质不同）。
+    private func assertGridLattice(_ lines: [Int], span: Int, step: Double, _ label: String,
+                                   file: StaticString = #filePath, line: UInt = #line) {
+        guard let firstLine = lines.first else {
+            return XCTFail("\(label) 未检出网格线（面板此相位没有网格）", file: file, line: line)
+        }
+        var groups: [[Int]] = [[firstLine]]
+        for line in lines.dropFirst() {
+            if line - groups[groups.count - 1].last! <= 1 { groups[groups.count - 1].append(line) }
+            else { groups.append([line]) }
+        }
+        let centers = groups.map { Double($0.reduce(0, +)) / Double($0.count) }
+        for i in 1..<centers.count {
+            XCTAssertEqual(centers[i] - centers[i - 1], step, accuracy: 1.5,
+                           "\(label) 相邻线间距必须恒为一个间距（实际 \(centers)）", file: file, line: line)
+        }
+        XCTAssertLessThanOrEqual(centers[0], step + 2,
+                                 "\(label) 起始边缘一个间距内必须有网格线（实际 \(centers)）", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(centers[centers.count - 1], Double(span) - step - 2,
+                                    "\(label) 末侧边缘一个间距内必须有网格线（实际 \(centers)）", file: file, line: line)
+    }
+
+    /// 网格必须铺满整个面板且回绕无缝（实测缺陷：position 关键帧是绝对坐标，
+    /// 网格层中心被拖到面板左下角，600×400 下 52–62% 面积没有网格线）。
+    /// 对动画周期内三个相位（起点 / 中点 / 终点）逐个摆位渲染：线族间距恒定且覆盖到两侧边缘；
+    /// 周期末画面与周期初画面逐像素一致（平移整数个间距后图案重合）。
+    func test_gridLayer_fillsPanelAcrossScrollPeriod_andWrapsSeamlessly() throws {
+        guard case .grid(_, let spacing, _) = SkinThemeID.grid.backdropSpec.decoration else {
+            return XCTFail("网格皮肤必须有网格装饰")
+        }
+        // Toast / 常规面板 / F1 面板
+        for size in [CGSize(width: 128, height: 44), CGSize(width: 600, height: 400),
+                     CGSize(width: 1472, height: 600)] {
+            let label = "\(Int(size.width))x\(Int(size.height))"
+            let glass = FlowingGlassView(skin: .grid)
+            glass.frame = NSRect(origin: .zero, size: size)
+            glass.layoutSubtreeIfNeeded()
+            let grid = try XCTUnwrap(layer(named: "grid", in: glass), "\(label) 应有网格层")
+            let scroll = try XCTUnwrap(grid.animation(forKey: "gridScroll") as? CAKeyframeAnimation,
+                                       "\(label) 网格必须挂 gridScroll")
+            let values = (scroll.values as? [NSValue])?.compactMap { $0.pointValue } ?? []
+            guard values.count == 2 else {
+                XCTFail("\(label) 位移关键帧应为 2 个"); continue
+            }
+            let step = Double(max(spacing * min(size.width, size.height), 12))
+
+            var frames: [[UInt8]] = []
+            for progress in [0.0, 0.5, 1.0] {
+                let position = CGPoint(x: values[0].x + (values[1].x - values[0].x) * CGFloat(progress),
+                                       y: values[0].y + (values[1].y - values[0].y) * CGFloat(progress))
+                let probe = gridProbe(glass, grid: grid, at: position)
+                frames.append(probe.image)
+                assertGridLattice(probe.columns, span: Int(size.width), step: step,
+                                  "\(label) t=\(progress) 竖线")
+                assertGridLattice(probe.rows, span: Int(size.height), step: step,
+                                  "\(label) t=\(progress) 横线")
+            }
+            var worst = 0
+            frames[0].withUnsafeBufferPointer { start in
+                frames[2].withUnsafeBufferPointer { end in
+                    for i in 0..<start.count {
+                        worst = max(worst, abs(Int(start[i]) - Int(end[i])))
+                    }
+                }
+            }
+            XCTAssertLessThanOrEqual(worst, 3,
+                                     "\(label) 回绕处画面必须与周期初一致（最大像素差 \(worst)/255）")
+        }
+    }
+}
+
+// MARK: - 幻彩流光 field 渐隐遮罩（实测缺陷：CAGradientLayer .radial 作 mask 不渲染，
+// 整个 field 容器——三团流光+双彩环——不可见；且遮罩半径按「半宽」取基准，
+// 透明边界只有 0.36 倍面板宽，丝带环环带半径 0.30–0.40 倍面板宽基本落在渐隐区外）
+
+extension FlowLightThemeTests {
+
+    /// 面板相对坐标采样（relY 向上；renderedRGBA 的行 0 是顶部）。
+    private func pixel(_ image: (width: Int, height: Int, pixels: [UInt8]),
+                       relX: CGFloat, relY: CGFloat) -> (r: Int, g: Int, b: Int) {
+        let x = min(max(Int(relX * CGFloat(image.width)), 0), image.width - 1)
+        let y = min(max(Int((1 - relY) * CGFloat(image.height)), 0), image.height - 1)
+        let p = (y * image.width + x) * 4
+        return (Int(image.pixels[p]), Int(image.pixels[p + 1]), Int(image.pixels[p + 2]))
+    }
+
+    /// 两像素最大通道差（0…255）。
+    private func contrast(_ a: (r: Int, g: Int, b: Int), _ b: (r: Int, g: Int, b: Int)) -> Int {
+        max(abs(a.r - b.r), abs(a.g - b.g), abs(a.b - b.b))
+    }
+
+    private func setLayer(_ block: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        block()
+        CATransaction.commit()
+    }
+
+    /// field 容器的遮罩必须是位图层（本机 CAGradientLayer .radial 作 mask 不渲染），
+    /// 且拉伸铺满容器——遮罩成「轴比 = 容器宽高比」的椭圆，随面板尺寸自适应。
+    func test_fieldMask_isBitmapMask_stretchedToContainer() throws {
+        let glass = FlowingGlassView(skin: .prismaticFlow)
+        glass.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        glass.layoutSubtreeIfNeeded()
+        let field = try XCTUnwrap(layer(named: "field", in: glass), "幻彩流光必须有 field 容器")
+        let mask = try XCTUnwrap(field.mask, "field 容器必须有渐隐遮罩")
+        XCTAssertFalse(mask is CAGradientLayer,
+                       "遮罩不得是 CAGradientLayer（.radial 作 mask 本机不渲染 = 整块 field 不可见）")
+        XCTAssertNotNil(mask.contents, "遮罩必须是预渲染位图")
+        XCTAssertEqual(mask.contentsGravity, .resize, "遮罩位图必须拉伸到容器（椭圆轴比 = 容器宽高比）")
+        XCTAssertEqual(mask.frame, field.bounds, "遮罩必须铺满 field 容器")
+
+        glass.frame = NSRect(x: 0, y: 0, width: 128, height: 44)   // Toast 尺寸
+        glass.layoutSubtreeIfNeeded()
+        XCTAssertEqual(field.mask?.frame, field.bounds, "容器改尺寸后遮罩必须跟随")
+        XCTAssertEqual(field.bounds.size, CGSize(width: 128, height: 44), "field 容器必须跟随面板尺寸")
+    }
+
+    /// field 内容可见且有边缘渐隐（render(in:) 模型态；对照 = field 容器整体透明）：
+    /// 双彩环环带中心线、三团流光处差异显著；四边中点与四角差异≈0。
+    /// 尺寸覆盖 Toast → F1 面板，外加竖长面板（贴图窗口任意尺寸）。
+    func test_fieldMask_showsRingsAndFlow_withEdgeFade_acrossSizes() throws {
+        let spec = SkinThemeID.prismaticFlow.backdropSpec
+        let sizes = [CGSize(width: 128, height: 44), CGSize(width: 400, height: 300),
+                     CGSize(width: 600, height: 400), CGSize(width: 880, height: 280),
+                     CGSize(width: 1472, height: 600), CGSize(width: 300, height: 400)]
+        for size in sizes {
+            let label = "\(Int(size.width))x\(Int(size.height))"
+            let glass = FlowingGlassView(skin: .prismaticFlow)
+            glass.frame = NSRect(origin: .zero, size: size)
+            glass.layoutSubtreeIfNeeded()
+            let field = try XCTUnwrap(layer(named: "field", in: glass), "\(label) 应有 field 容器")
+            let shown = renderedRGBA(glass)
+            setLayer { field.opacity = 0 }
+            let hidden = renderedRGBA(glass)
+            setLayer { field.opacity = 1 }
+            let width = size.width, height = size.height, maxDim = max(width, height)
+            func delta(_ relX: CGFloat, _ relY: CGFloat) -> Int {
+                contrast(pixel(shown, relX: relX, relY: relY), pixel(hidden, relX: relX, relY: relY))
+            }
+
+            // 双彩环环带中心线（左右两侧）：必须可见
+            for (index, ring) in spec.rings.enumerated() {
+                let radius = (ring.maskStops[1] + ring.maskStops[2]) / 2 * ring.outerRadius * maxDim
+                for side in [CGFloat(-1), CGFloat(1)] {
+                    let value = delta(0.5 + side * radius / width, 0.5)
+                    XCTAssertGreaterThanOrEqual(value, 30,
+                                                "\(label) 环 \(index) 环带必须可见（对比 \(value)/255）")
+                }
+            }
+            // 三团流光（模型态在面板中心）及其公转轨道处：必须可见
+            XCTAssertGreaterThanOrEqual(delta(0.5, 0.5), 30, "\(label) 流光团必须可见")
+            XCTAssertGreaterThanOrEqual(delta(0.5 + 0.3 * width / width, 0.5), 30,
+                                        "\(label) 流光公转轨道处必须可见")
+
+            // 边缘渐隐：四边中点与四角，field 内容必须消融
+            let edgeX = 0.5 / width, edgeY = 0.5 / height
+            let edges: [(String, CGFloat, CGFloat)] = [
+                ("上中", 0.5, 1 - edgeY), ("下中", 0.5, edgeY),
+                ("左中", edgeX, 0.5), ("右中", 1 - edgeX, 0.5),
+                ("左下角", edgeX, edgeY), ("右上角", 1 - edgeX, 1 - edgeY),
+            ]
+            for (name, x, y) in edges {
+                let value = delta(x, y)
+                XCTAssertLessThanOrEqual(value, 8, "\(label) 面板边缘必须消融（\(name) 对比 \(value)/255）")
+            }
+        }
+    }
+
+    /// 遮罩自适应不得以切掉环带为代价：宽面板（宽 ≥ 高）上环带中心线处，
+    /// 有无遮罩的像素必须一致——环带主体落在遮罩全保留区内。
+    func test_fieldMask_doesNotClipRingBands_onWidePanels() throws {
+        let spec = SkinThemeID.prismaticFlow.backdropSpec
+        for size in [CGSize(width: 128, height: 44), CGSize(width: 600, height: 400),
+                     CGSize(width: 1472, height: 600)] {
+            let label = "\(Int(size.width))x\(Int(size.height))"
+            let glass = FlowingGlassView(skin: .prismaticFlow)
+            glass.frame = NSRect(origin: .zero, size: size)
+            glass.layoutSubtreeIfNeeded()
+            let field = try XCTUnwrap(layer(named: "field", in: glass), "\(label) 应有 field 容器")
+            let mask = try XCTUnwrap(field.mask)
+            let masked = renderedRGBA(glass)
+            setLayer { field.mask = nil }
+            let unmasked = renderedRGBA(glass)
+            setLayer { field.mask = mask }
+            let maxDim = max(size.width, size.height)
+            for (index, ring) in spec.rings.enumerated() {
+                let radius = (ring.maskStops[1] + ring.maskStops[2]) / 2 * ring.outerRadius * maxDim
+                for side in [CGFloat(-1), CGFloat(1)] {
+                    let x = 0.5 + side * radius / size.width
+                    let value = contrast(pixel(masked, relX: x, relY: 0.5), pixel(unmasked, relX: x, relY: 0.5))
+                    XCTAssertLessThanOrEqual(value, 4,
+                                             "\(label) 环 \(index) 环带主体不得被遮罩削弱（有无遮罩差 \(value)/255）")
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 层树时间基（实测缺陷：换肤后新皮肤在已存在的面板上整段静止）
+//
+// 机制：面板 orderOut 隐藏即暂停根层，恢复时根层 beginTime = 媒体时间 − 累计隐藏时长，
+// 整棵层树的本地时间从此比媒体时间滞后同等时长（面板长期复用，滞后量随使用时间累积）。
+// 动画 beginTime 相对的是层本地时间——挂动画若用媒体时间起算，新动画要等
+// 「累计隐藏时长 − 相位」秒才启动，其间层停在模型态（光斑在中心位、不透明度 1.0）。
+
+extension FlowLightThemeTests {
+
+    /// 离屏面板（所有屏幕并集的左下角外侧，用户不可见）：让层树进入渲染进程，presentation 层可用。
+    private func offscreenPanel() -> NSPanel {
+        let left = NSScreen.screens.map { $0.frame.minX }.min() ?? -6000
+        let bottom = NSScreen.screens.map { $0.frame.minY }.min() ?? -6000
+        let panel = NSPanel(contentRect: NSRect(x: left - 700, y: bottom - 500, width: 600, height: 400),
+                            styleMask: [.borderless], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.collectionBehavior = [.stationary, .ignoresCycle, .transient, .fullScreenAuxiliary]
+        panel.hasShadow = false
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.ignoresMouseEvents = true
+        panel.orderFrontRegardless()
+        return panel
+    }
+
+    /// 驱动主 run loop 让层树提交 / presentation 层刷新。
+    private func spin(_ seconds: TimeInterval) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.003))
+        }
+    }
+
+    private func distance(_ a: CGPoint?, _ b: CGPoint?) -> CGFloat {
+        guard let a, let b else { return .greatestFiniteMagnitude }
+        return hypot(a.x - b.x, a.y - b.y)
+    }
+
+    /// 挂载时间基契约（数值，零等待）：在「已累计隐藏 12s」的层树上换肤并恢复，
+    /// 新皮肤每一个动画在层本地时间轴上都必须立即处于规格相位（已在途中），不得未启动。
+    /// 真实路径：无窗口 glass = 隐藏态，apply 走真实 rebuild，再经 syncPauseState 恢复；
+    /// 根层 beginTime 拨成「媒体时间 − 12」即 resumeAnimations 隐藏 12s 后恢复写入的时间基。
+    func test_engine_attachmentsUseLayerTreeTimeBase_afterHiddenTimeAccumulates() {
+        let hidden: CFTimeInterval = 12
+        let from: SkinThemeID = .aurora
+        for skin in SkinThemeID.allCases where skin != from {
+            let glass = FlowingGlassView(skin: from)
+            glass.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+            glass.layoutSubtreeIfNeeded()
+            glass.syncPauseStateForTesting(forceVisible: true)          // 运行态
+            glass.layer!.beginTime = CACurrentMediaTime() - hidden       // 累计隐藏 12s
+            glass.syncPauseStateForTesting()                             // 面板隐藏 → 暂停（真实触发面）
+            XCTAssertEqual(glass.containerSpeedForTesting, 0, "隐藏后面板应暂停")
+            glass.apply(skin: skin)                                      // 隐藏中收到 skinDidChange
+            glass.layoutSubtreeIfNeeded()
+            glass.syncPauseStateForTesting(forceVisible: true)           // 重新在屏 → 恢复
+
+            // 1) 层树里不允许存在任何「尚未启动」的动画
+            var checked = 0
+            func audit(_ layer: CALayer) {
+                let localNow = layer.convertTime(CACurrentMediaTime(), from: nil)
+                for key in layer.animationKeys() ?? [] {
+                    guard let animation = layer.animation(forKey: key) else { continue }
+                    checked += 1
+                    let elapsed = localNow - animation.beginTime
+                    XCTAssertGreaterThanOrEqual(
+                        elapsed, -0.01,
+                        "\(skin.rawValue) \(layer.name ?? "?").\(key) 恢复后必须已在播放（有效时间 \(elapsed)s < 0 = 未启动=静止）")
+                }
+                layer.sublayers?.forEach(audit)
+            }
+            audit(glass.layer!)
+            XCTAssertGreaterThan(checked, 3, "\(skin.rawValue) 应挂了一组动画（实际 \(checked)）")
+
+            // 2) 首挂相位 = 规格相位（「呼出时已在途中」的官方负 delay 语义）
+            let spec = skin.backdropSpec
+            for (index, blob) in spec.blobs.enumerated() {
+                guard let drift = layer(named: "blob-\(index)", in: glass)?.animation(forKey: "skinDrift") else { continue }
+                let localNow = layer(named: "blob-\(index)", in: glass)!.convertTime(CACurrentMediaTime(), from: nil)
+                XCTAssertEqual(localNow - drift.beginTime, blob.phase, accuracy: 0.5,
+                               "\(skin.rawValue) blob-\(index) 公转相位必须为规格 \(blob.phase)s（实际 \(localNow - drift.beginTime)）")
+            }
+            for (index, ring) in spec.rings.enumerated() {
+                guard let host = layer(named: "ring-\(index)", in: glass),
+                      let rotate = host.animation(forKey: "ringRotate") else { continue }
+                let localNow = host.convertTime(CACurrentMediaTime(), from: nil)
+                XCTAssertEqual(localNow - rotate.beginTime, ring.phase, accuracy: 0.5,
+                               "\(skin.rawValue) ring-\(index) 相位必须为规格 \(ring.phase)s")
+            }
+            if case .grid(_, _, _) = spec.decoration, let grid = layer(named: "grid", in: glass),
+               let scroll = grid.animation(forKey: "gridScroll") {
+                let localNow = grid.convertTime(CACurrentMediaTime(), from: nil)
+                XCTAssertEqual(localNow - scroll.beginTime, 0, accuracy: 0.5,
+                               "\(skin.rawValue) 网格平移必须已启动（相位 0）")
+            }
+        }
+    }
+
+    /// 行为级（离屏窗口 + presentation 层）：累计隐藏 12s 的面板上换肤，重开后新皮肤
+    /// 必须立即在动——光斑已在公转轨道上，而不是停在模型位静止。
+    func test_engine_skinSwitchOnReopenedPanel_animatesImmediately() throws {
+        let panel = offscreenPanel()
+        defer { panel.orderOut(nil) }
+        let width: CGFloat = 600, height: CGFloat = 400
+        let glass = FlowingGlassView(skin: .aurora)
+        glass.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        panel.contentView!.addSubview(glass)
+        glass.layoutSubtreeIfNeeded()
+        glass.syncPauseStateForTesting()                       // 在屏 → 恢复
+        spin(0.15)
+        glass.layer!.beginTime = CACurrentMediaTime() - 12     // 等价「隐藏 12s 后恢复」的时间基
+        spin(0.1)
+        glass.apply(skin: .calm)                               // 隐藏期间换肤
+        XCTAssertEqual(glass.containerSpeedForTesting, 1, "重开前层树应处于运行态")
+        spin(0.3)                                              // 重开后 0.3s
+
+        for (index, blob) in SkinThemeID.calm.backdropSpec.blobs.enumerated() {
+            let blobLayer = try XCTUnwrap(layer(named: "blob-\(index)", in: glass))
+            let shown = try XCTUnwrap(blobLayer.presentation(), "离屏窗口内 presentation 层应可用")
+            let moved = distance(shown.position, blobLayer.position)
+            XCTAssertGreaterThan(moved, 1, "blob-\(index) 重开后必须已离开模型位（偏离 \(moved)pt = 静止）")
+            let center = CGPoint(x: width * blob.center.x, y: height * blob.center.y)
+            let orbit = hypot((shown.position.x - center.x) / (width * blob.orbitRadius.x),
+                              (shown.position.y - center.y) / (height * blob.orbitRadius.y))
+            XCTAssertEqual(orbit, 1, accuracy: 0.1, "blob-\(index) 重开后必须已在公转轨道上（归一化 \(orbit)）")
+        }
+        glass.removeFromSuperview()
+    }
+
+    /// 回归保护（「切画面」根治不回退）：暂停/恢复不得跳相位——隐藏前后 presentation 位置连续、
+    /// 暂停期间冻结、恢复后继续流动；且恢复后层树本地时间比媒体时间滞后≈隐藏时长（R1 机制前提）。
+    func test_engine_pauseResume_keepsPhaseContinuous() throws {
+        let panel = offscreenPanel()
+        defer { panel.orderOut(nil) }
+        let glass = FlowingGlassView(skin: .calm)
+        glass.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        panel.contentView!.addSubview(glass)
+        glass.layoutSubtreeIfNeeded()
+        glass.syncPauseStateForTesting()                       // 在屏 → 恢复
+        spin(0.2)
+        let blob = try XCTUnwrap(layer(named: "blob-0", in: glass))
+        let running = try XCTUnwrap(blob.presentation()?.position)
+
+        panel.orderOut(nil)
+        spin(0.1)
+        glass.syncPauseStateForTesting()                       // 离屏 → 暂停
+        XCTAssertEqual(glass.containerSpeedForTesting, 0, "隐藏后必须暂停")
+        let paused = try XCTUnwrap(blob.presentation()?.position)
+        XCTAssertLessThan(distance(running, paused), 3, "暂停瞬间位置必须连续（不得跳相位）")
+        spin(0.3)                                              // 隐藏 0.3s
+        let frozen = try XCTUnwrap(blob.presentation()?.position)
+        XCTAssertEqual(distance(paused, frozen), 0, accuracy: 0.01, "暂停期间必须冻结")
+
+        panel.orderFrontRegardless()
+        spin(0.05)
+        glass.syncPauseStateForTesting()                       // 在屏 → 恢复
+        XCTAssertEqual(glass.containerSpeedForTesting, 1, "重开后必须恢复")
+        let resumed = try XCTUnwrap(blob.presentation()?.position)
+        XCTAssertLessThan(distance(frozen, resumed), 2.5, "恢复瞬间位置必须连续（不得跳相位）")
+        let lag = CACurrentMediaTime() - glass.layer!.convertTime(CACurrentMediaTime(), from: nil)
+        XCTAssertGreaterThan(lag, 0.2, "恢复后层树本地时间应比媒体时间滞后≈隐藏时长（实际 \(lag)）")
+        XCTAssertLessThan(lag, 2, "滞后量应约等于隐藏时长（实际 \(lag)）")
+        spin(0.4)
+        let later = try XCTUnwrap(blob.presentation()?.position)
+        XCTAssertGreaterThan(distance(resumed, later), 0.3, "恢复后必须继续流动")
+        glass.removeFromSuperview()
+    }
+}
+
+// MARK: - 隐藏态换肤的交叉过渡（与 R1 同一触发链路：呼出前换肤 → 面板隐藏中 → 重开）
+
+extension FlowLightThemeTests {
+
+    /// 隐藏态换肤没有可见的旧画面可过渡：必须直接切换——旧内容层立即让位、新内容层不挂淡入，
+    /// 重开瞬间新皮肤完整呈现。
+    /// 实测缺陷：暂停期 apply 后恢复，新内容层停在 opacity 0 起点再淡入 0.25s，而旧层却按
+    /// 墙钟 0.4s 后被移除（淡出被层树暂停冻结、移除计时不受暂停约束）——每次呼出前换肤
+    /// （随机皮肤 rollForSummon / 设置页切皮肤后回到面板），面板出现瞬间背景闪透。
+    func test_skinApply_whileHidden_switchesDirectly_withoutFadeIn() throws {
+        let panel = offscreenPanel()
+        defer { panel.orderOut(nil) }
+        let glass = FlowingGlassView(skin: .aurora)
+        glass.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        panel.contentView!.addSubview(glass)
+        glass.layoutSubtreeIfNeeded()
+        glass.syncPauseStateForTesting()                       // 在屏 → 恢复
+        spin(0.15)
+
+        panel.orderOut(nil)
+        spin(0.1)
+        glass.syncPauseStateForTesting()                       // 离屏 → 暂停
+        XCTAssertEqual(glass.containerSpeedForTesting, 0, "隐藏后应暂停")
+
+        glass.apply(skin: .calm)                               // 隐藏中换肤
+        let named: (String) -> [CALayer] = { name in
+            (glass.layer!.sublayers ?? []).filter { ($0.value(forKey: "name") as? String) == name }
+        }
+        XCTAssertEqual(named("skinContentOld").count, 0,
+                       "隐藏态换肤不得保留淡出中的旧内容层（实际 \(named("skinContentOld").count) 个）")
+        let content = try XCTUnwrap(named("skinContent").first, "应有新内容层")
+        XCTAssertNil(content.animation(forKey: "skinFadeIn"), "隐藏态换肤不得挂淡入（恢复后背景从透明淡入=闪透）")
+        XCTAssertEqual(content.opacity, 1)
+        // 新皮肤的动画照常挂载
+        XCTAssertNotNil(layer(named: "blob-0", in: glass)?.animation(forKey: "skinDrift"),
+                        "隐藏态换肤后新皮肤动画必须照常挂载")
+
+        panel.orderFrontRegardless()
+        spin(0.05)
+        glass.syncPauseStateForTesting()                       // 在屏 → 恢复
+        spin(0.03)
+        let shown = try XCTUnwrap(content.presentation())
+        XCTAssertGreaterThan(shown.opacity, 0.98,
+                             "重开瞬间新皮肤必须完整呈现（呈现 opacity \(shown.opacity)）")
+        glass.removeFromSuperview()
+    }
+}
+
+// MARK: - 隐藏期间换肤后的装饰层动画（呼出前换肤 =「每次打开随机」的标准路径）
+
+extension FlowLightThemeTests {
+
+    /// 隐藏期间换肤：rebuild 只挂光斑/彩环，装饰层（网格/星尘/流星）动画留待重开时由
+    /// 「可见分支」补挂。测试入口 forceVisible 必须走与真实 syncPauseState 同一段逻辑——
+    /// 此前钩子单独复刻了一份且漏了网格分支：离屏探针据此得出「隐藏换肤后网格静止」的假阳性。
+    func test_engine_hiddenSkinSwitch_attachesDecorationAnimationsOnResume() throws {
+        let cases: [(skin: SkinThemeID, layer: String, keys: [String])] = [
+            (.grid, "grid", ["gridScroll", "gridPulse"]),
+            (.stardust, "star-0", ["starSweep", "starTwinkle"]),
+            (.meteor, "meteor-0", ["meteorFade", "meteorSweep", "meteorGrow"]),
+        ]
+        for target in cases {
+            let glass = FlowingGlassView(skin: .calm)              // 无窗口 = 隐藏态
+            glass.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+            glass.layoutSubtreeIfNeeded()
+            XCTAssertEqual(glass.containerSpeedForTesting, 0, "无窗口 glass 应为暂停态")
+            glass.apply(skin: target.skin)                         // 隐藏期间换肤
+            XCTAssertEqual(glass.containerSpeedForTesting, 0, "隐藏期间换肤后仍应暂停")
+
+            glass.syncPauseStateForTesting(forceVisible: true)     // 重开 → 可见分支
+
+            XCTAssertEqual(glass.containerSpeedForTesting, 1, "\(target.skin.rawValue) 重开后应恢复运行")
+            let layer = try XCTUnwrap(layer(named: target.layer, in: glass),
+                                      "\(target.skin.rawValue) 应有装饰层 \(target.layer)")
+            for key in target.keys {
+                XCTAssertNotNil(layer.animation(forKey: key),
+                                "\(target.skin.rawValue) 重开后 \(target.layer).\(key) 必须已挂载")
+            }
+        }
     }
 }

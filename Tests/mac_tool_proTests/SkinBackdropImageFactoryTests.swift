@@ -82,4 +82,25 @@ final class SkinBackdropImageFactoryTests: XCTestCase {
             XCTAssertGreaterThan(p.a, 0.15, "angle=\(angle) 环带应可见（实际 \(p)）")
         }
     }
+
+    // MARK: - field 渐隐遮罩
+
+    /// field 遮罩位图的径向轮廓：中心不透明、inner 起线性渐隐、inner+fade 处全透明、各向同性
+    /// （位图里是圆，半径以位图内切圆为单位——引擎用 contentsGravity = .resize 拉伸到容器，
+    /// 即成「轴比 = 容器宽高比」的椭圆）。背景：CAGradientLayer .radial 作 mask 本机不渲染
+    /// （整块 field 不可见），遮罩必须走位图。
+    func test_fieldMaskImage_radialFadeProfile() throws {
+        let image = try XCTUnwrap(SkinBackdropImageFactory.fieldMaskImage(inner: 0.8, fade: 0.2),
+                                  "field 遮罩位图必须可生成")
+        // 位图内切圆 = 半径 1 → 采样 x = 0.5 + r / 2
+        func alpha(radius: CGFloat) -> CGFloat { pixel(of: image, at: 0.5 + radius / 2, 0.5).a }
+        XCTAssertEqual(alpha(radius: 0), 1, accuracy: 0.02, "中心必须完全不透明")
+        XCTAssertEqual(alpha(radius: 0.7), 1, accuracy: 0.03, "inner 以内必须全保留")
+        XCTAssertEqual(alpha(radius: 0.9), 0.5, accuracy: 0.12, "渐隐带中点约半透明（线性渐隐）")
+        XCTAssertLessThan(alpha(radius: 0.999), 0.06, "inner+fade 处必须全透明")
+        // 各向同性：45° 方向同半径处 alpha 与 x 轴一致
+        let offset = 0.9 / 2 * cos(CGFloat.pi / 4)
+        XCTAssertEqual(pixel(of: image, at: 0.5 + offset, 0.5 + offset).a,
+                       alpha(radius: 0.9), accuracy: 0.05, "同半径各方向 alpha 必须一致（圆形，拉伸后成椭圆）")
+    }
 }
