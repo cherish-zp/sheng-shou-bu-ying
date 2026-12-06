@@ -258,38 +258,6 @@ extension GhostCursorTests {
 
 extension GhostCursorTests {
 
-    /// 组合渲染契约（真实窗口实证）：按运行时方式搭建「面板 + 幽灵层」，**真实 NSPanel
-    /// 上屏**后用窗口截图扫描幽灵视觉尖端——必须落在鼠标点。CARenderer 的显示行为与
-    /// 真实窗口不同（实测：同组合 CARenderer 判「contents 翻转」、真实窗口不翻转），
-    /// 对齐验证必须以真实窗口为准。曾因 contents 翻转误判 + 三角形状，真实箭头从
-    /// 幽灵边缘露出（用户实证「鼠标外围加了一个指针，真正鼠标没变」）。
-    func test_layerComposition_visualTipAlignsToMousePoint() throws {
-        let panelSize: CGFloat = 64
-        let ghostSize = CGSize(width: 28, height: 40)
-        let canvas = 128
-        let mouse = CGPoint(x: 64, y: 64)   // 画布中心（CG 屏幕坐标，y 向上）
-        let (image, hotspot) = try XCTUnwrap(GhostCursorRenderer.image(size: ghostSize))
-        let offset = (panelSize - ghostSize.width) / 2
-        let inPanel = GhostCursorLayout.positionInPanel(hotspot: hotspot, offset: offset)
-        let panelOrigin = GhostCursorLayout.panelOrigin(mouse: mouse, hotspotInPanel: inPanel)
-        let layerImage = try XCTUnwrap(GhostCursorLayout.layerReadyImage(image))
-
-        let root = CALayer()
-        root.bounds = CGRect(x: 0, y: 0, width: panelSize, height: panelSize)
-        root.position = CGPoint(x: panelOrigin.x + panelSize / 2, y: panelOrigin.y + panelSize / 2)
-        let ghost = CALayer()
-        ghost.contents = layerImage
-        ghost.bounds = CGRect(x: 0, y: 0, width: ghostSize.width, height: ghostSize.height)
-        ghost.anchorPoint = GhostCursorLayout.anchorPoint(hotspot: hotspot, ghostSize: ghostSize)
-        ghost.position = inPanel
-        root.addSublayer(ghost)
-
-        let (tipX, tipY) = try Self.renderAndScanVisualTip(root: root, canvas: canvas)
-        XCTAssertEqual(tipX, Int(mouse.x), accuracy: 3,
-                       "幽灵视觉尖端 x=\(tipX) 未对齐鼠标点（真实箭头会露出）")
-        XCTAssertEqual(tipY, Int(mouse.y), accuracy: 3,
-                       "幽灵视觉尖端 y=\(tipY) 未对齐鼠标点")
-    }
 
     /// 离屏渲染（CARenderer/Metal）并扫描幽灵视觉尖端（画布坐标，原点左上）。
     private static func renderAndScanVisualTip(root: CALayer, canvas: Int) throws -> (Int, Int) {
@@ -340,18 +308,26 @@ extension GhostCursorTests {
 
 // MARK: - AppKit 面板原点换算（运行时 setFrameOrigin 的坐标系桥）
 
+
+// MARK: - AppKit 面板原点换算（运行时 setFrameOrigin 的坐标系桥）
+
 extension GhostCursorTests {
 
-    /// 视觉（距顶）热点 → AppKit（距底）frame 原点：面板上屏后热点的 AppKit 位置
-    /// 必须等于鼠标点。真机实证：直接用视觉 y 当 AppKit y，尖端偏高 panelSize−2·hy。
+    /// 视觉热点 → parent（bottom-left, y up）坐标 → AppKit 面板原点：面板上屏后
+    /// 热点的 AppKit 位置必须等于鼠标点。真机实证：y 轴用「视觉距顶」直当「距底」
+    /// 会让尖端偏高（单轴翻转特征）。
     func test_appKitPanelOrigin_placesHotspotAtMouse() {
         let mouse = CGPoint(x: 1000, y: 800)
-        let hotspotInPanel = CGPoint(x: 22, y: 21)   // 视觉：距面板顶 21
+        let ghostSize = CGSize(width: 28, height: 40)
         let panelSize: CGFloat = 64
+        // 图像 visual 热点 (4, 4)（inset）；positionInPanel 转到 parent（y up）坐标
+        let hotspotInPanel = GhostCursorLayout.positionInPanel(
+            hotspot: GhostCursorModel.hotspot(in: ghostSize),
+            offset: (panelSize - ghostSize.width) / 2)
         let origin = GhostCursorLayout.appKitPanelOrigin(mouse: mouse,
                                                         hotspotInPanel: hotspotInPanel,
                                                         panelSize: panelSize)
-        // 热点的 AppKit 全局位置 = origin + (hx, panelSize − hy)
+        // 热点的 AppKit 全局位置 = origin + (hx, panelSize − hy)（hy 是视觉距顶）
         let hotspotAppKit = CGPoint(x: origin.x + hotspotInPanel.x,
                                    y: origin.y + (panelSize - hotspotInPanel.y))
         XCTAssertEqual(hotspotAppKit.x, mouse.x, accuracy: 0.01)

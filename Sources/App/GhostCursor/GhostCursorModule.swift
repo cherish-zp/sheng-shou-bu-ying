@@ -88,6 +88,8 @@ final class GhostCursorModule: NSObject, AppModule {
         hotspotInPanel = inPanel
         ghostLayer.addSublayer(ghost)
         self.panel = panel
+
+
     }
 
     private func placePanel(at mouse: NSPoint) {
