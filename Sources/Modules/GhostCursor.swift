@@ -193,9 +193,19 @@ public enum GhostCursorLayout {
         CGPoint(x: hotspot.x + offset, y: hotspot.y + offset)
     }
 
-    /// 面板原点（视觉坐标）：origin = mouse − 热点在面板内的位置。
+    /// 面板原点（视觉坐标，y 向下）：origin = mouse − 热点在面板内的位置。
     public static func panelOrigin(mouse: CGPoint, hotspotInPanel: CGPoint) -> CGPoint {
         CGPoint(x: mouse.x - hotspotInPanel.x, y: mouse.y - hotspotInPanel.y)
+    }
+
+    /// 面板 frame 原点（**AppKit** 坐标，y 向上、距屏幕底）——运行时 setFrameOrigin 用。
+    /// hotspotInPanel 是视觉坐标（距面板顶）：AppKit 语义下热点距面板底 =
+    /// panelSize − hy；真机实证（采样鼠标/面板）：直接用 hy 会让尖端偏高
+    /// panelSize − 2·hy（x 轴精确 0.4px，仅 y 错 21pt = 单轴翻转特征）。
+    public static func appKitPanelOrigin(mouse: CGPoint, hotspotInPanel: CGPoint,
+                                         panelSize: CGFloat) -> CGPoint {
+        CGPoint(x: mouse.x - hotspotInPanel.x,
+                y: mouse.y - (panelSize - hotspotInPanel.y))
     }
 
     /// 供 CALayer.contents 使用的图像：仅预翻垂直（抵消显示管线的垂直镜像）。

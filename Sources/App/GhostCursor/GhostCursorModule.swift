@@ -91,8 +91,10 @@ final class GhostCursorModule: NSObject, AppModule {
     }
 
     private func placePanel(at mouse: NSPoint) {
-        panel?.setFrameOrigin(GhostCursorLayout.panelOrigin(mouse: mouse,
-                                                           hotspotInPanel: hotspotInPanel))
+        // NSEvent.mouseLocation / setFrameOrigin 都是 AppKit 坐标（y 向上）——
+        // 热点在面板内是视觉坐标（距顶），必须走 AppKit 换算版
+        panel?.setFrameOrigin(GhostCursorLayout.appKitPanelOrigin(
+            mouse: mouse, hotspotInPanel: hotspotInPanel, panelSize: panelSize))
     }
 
     // MARK: - 轮询：跟随 + 涟漪 + App 内隐藏系统指针

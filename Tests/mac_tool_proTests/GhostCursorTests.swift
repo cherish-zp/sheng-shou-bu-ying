@@ -337,3 +337,27 @@ extension GhostCursorTests {
         return (topRow.reduce(0, +) / topRow.count, minY)
     }
 }
+
+// MARK: - AppKit 面板原点换算（运行时 setFrameOrigin 的坐标系桥）
+
+extension GhostCursorTests {
+
+    /// 视觉（距顶）热点 → AppKit（距底）frame 原点：面板上屏后热点的 AppKit 位置
+    /// 必须等于鼠标点。真机实证：直接用视觉 y 当 AppKit y，尖端偏高 panelSize−2·hy。
+    func test_appKitPanelOrigin_placesHotspotAtMouse() {
+        let mouse = CGPoint(x: 1000, y: 800)
+        let hotspotInPanel = CGPoint(x: 22, y: 21)   // 视觉：距面板顶 21
+        let panelSize: CGFloat = 64
+        let origin = GhostCursorLayout.appKitPanelOrigin(mouse: mouse,
+                                                        hotspotInPanel: hotspotInPanel,
+                                                        panelSize: panelSize)
+        // 热点的 AppKit 全局位置 = origin + (hx, panelSize − hy)
+        let hotspotAppKit = CGPoint(x: origin.x + hotspotInPanel.x,
+                                   y: origin.y + (panelSize - hotspotInPanel.y))
+        XCTAssertEqual(hotspotAppKit.x, mouse.x, accuracy: 0.01)
+        XCTAssertEqual(hotspotAppKit.y, mouse.y, accuracy: 0.01,
+                       "热点的 AppKit 位置必须等于鼠标点（y 轴距底换算）")
+        // 面板不得为负尺寸/翻转：origin 在鼠标下方（热点在上半部时）
+        XCTAssertLessThan(origin.y, mouse.y)
+    }
+}
