@@ -243,10 +243,13 @@ extension FlowLightThemeTests {
 extension FlowLightThemeTests {
 
     /// blob 位置动画必须是圆周轨道关键帧：采样到圆心距离恒定、覆盖全圆（非两点往返）。
+    /// 用合成规格（纯椭圆、无 wobble）——真实皮肤已按流动性阶段接入游移轨道，
+    /// 其半径包络由 orbitWobble 专项测试覆盖。
     func test_engine_blobPath_isCircularOrbit() {
-        let glass = FlowingGlassView(skin: .aurora)
-        glass.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
-        glass.layoutSubtreeIfNeeded()   // 触发 layout()：轨迹动画在尺寸就绪后挂载
+        let glass = Self.makeGlass(
+            spec: Self.makeSpec(blobs: [Self.makeBlob(orbitRadius: CGPoint(x: 0.2, y: 0.1),
+                                                      orbitPeriod: 10)]),
+            size: CGSize(width: 300, height: 200))
         var all: [CALayer] = []
         func collect(_ layer: CALayer) { all.append(layer); layer.sublayers?.forEach(collect) }
         collect(glass.layer!)
@@ -1170,7 +1173,11 @@ extension FlowLightThemeTests {
     func test_engine_pauseResume_keepsPhaseContinuous() throws {
         let panel = offscreenPanel()
         defer { panel.orderOut(nil) }
-        let glass = FlowingGlassView(skin: .calm)
+        // 合成规格（纯椭圆、小半径快轨道）：真实皮肤已接入游移/色相，位移尺度不再适合
+        // 「瞬间连续」断言；小轨道保证 0.1s 正常前进量 << 3pt 容差
+        // （轨道半轴 48/20pt、周期 10s → 约 1.7pt/0.1s）
+        let glass = FlowingGlassView(skin: .calm, reduceMotion: false, spec: Self.makeSpec(
+            blobs: [Self.makeBlob(orbitRadius: CGPoint(x: 0.08, y: 0.05), orbitPeriod: 10)]))
         glass.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
         panel.contentView!.addSubview(glass)
         glass.layoutSubtreeIfNeeded()
@@ -1394,11 +1401,10 @@ extension FlowLightThemeTests {
         XCTAssertEqual(hueDelta, 20, accuracy: 5, "两图中心像素色相应相差 hueShift 度（实际 \(hueDelta)）")
         XCTAssertEqual(hue.duration, 8, accuracy: 0.001)
 
-        // 默认规格（现有皮肤 hueShift 默认 0）不挂
-        let plain = FlowingGlassView(skin: .calm)
-        plain.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
-        plain.layoutSubtreeIfNeeded()
-        plain.layout()
+        // hueShift == 0 的合成规格不挂（真实皮肤已按流动性阶段接入色相流动）
+        let plain = Self.makeGlass(
+            spec: Self.makeSpec(blobs: [Self.makeBlob(hueShift: 0)]),
+            size: CGSize(width: 300, height: 200))
         XCTAssertNil(layer(named: "blob-0", in: plain)?.animation(forKey: "skinHue"),
                      "hueShift = 0 不得挂色相动画")
 
@@ -1515,10 +1521,9 @@ extension FlowLightThemeTests {
                  center: CGPoint(x: 0.5, y: 0.5),
                  orbitRadius: orbitRadius, orbitPeriod: orbitPeriod,
                  orbitDirection: orbitDirection, orbitPhase: orbitPhase,
-                 orbitWobble: orbitWobble,
                  radius: radius, toScale: 1.1, period: period, phase: phase,
                  opacityRange: opacityRange,
-                 hueShift: hueShift, huePeriod: huePeriod)
+                 orbitWobble: orbitWobble, hueShift: hueShift, huePeriod: huePeriod)
     }
 
     private static func makeStarField(travel: CGPoint, count: Int) -> SkinStarField {
