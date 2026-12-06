@@ -39,6 +39,19 @@ public enum FlowLightMotion {
     }
 }
 
+extension NSColor {
+    /// 色相偏移（度，正 = 沿色环正向）：色相流动用——同色系内小幅往返。
+    /// 无法转换到可分离色相的色彩空间时原样返回。
+    func shiftedHue(byDegrees degrees: CGFloat) -> NSColor {
+        guard let hsb = usingColorSpace(.sRGB) else { return self }
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        hsb.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        var shifted = h + degrees / 360
+        shifted -= shifted.rounded(.down)   // 归一化到 [0, 1)（色环回绕）
+        return NSColor(hue: shifted, saturation: s, brightness: b, alpha: a)
+    }
+}
+
 /// 皮肤背景视图：backing layer 为容器层。监听 skinDidChange 即时换肤，
 /// 窗口不可见即暂停动画（浮引 viewDidHide/layer.speed 同款语义）。
 public final class FlowingGlassView: NSView {
@@ -75,6 +88,10 @@ public final class FlowingGlassView: NSView {
         container.convertTime(CACurrentMediaTime(), from: nil)
     }
     private let reduceMotion: Bool
+    /// 规格注入（测试用合成规格验证引擎行为；nil = 用当前皮肤规格）。
+    private let specOverride: SkinBackdropSpec?
+    /// 规格来源：注入规格优先，否则当前皮肤规格。引擎内一律读这里，不直读 skin。
+    private var backdrop: SkinBackdropSpec { specOverride ?? skin.backdropSpec }
 
     // MARK: 悬停涌动（官方文案「悬停时流光涌动」）：共享鼠标监听驱动全部活玻璃
     private static let surgeLock = NSLock()
@@ -90,9 +107,11 @@ public final class FlowingGlassView: NSView {
     private static let surgeDecay: TimeInterval = 0.9
 
     public init(skin: SkinThemeID = SkinStore.shared.currentSkin,
-                reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
+                reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                spec: SkinBackdropSpec? = nil) {
         self.skin = skin
         self.reduceMotion = reduceMotion
+        self.specOverride = spec
         super.init(frame: .zero)
         SkinDiag.write("init glass=\(ObjectIdentifier(self).hashValue) skin=\(skin.rawValue)")
         wantsLayer = true
@@ -257,8 +276,8 @@ public final class FlowingGlassView: NSView {
         if bounds.width > 0, bounds.size != attachedBounds, !reduceMotion {
             SkinDiag.write("layout-reattach glass=\(ObjectIdentifier(self).hashValue) skin=\(skin.rawValue) bounds=\(bounds.size) prev=\(attachedBounds)")
             attachedBounds = bounds.size
-            attachBlobAnimations(spec: skin.backdropSpec)
-            attachRingAnimations(spec: skin.backdropSpec)
+            attachBlobAnimations(spec: backdrop)
+            attachRingAnimations(spec: backdrop)
             attachMeteorAnimations()
             attachStarAnimations()
             attachGridAnimations()
@@ -279,7 +298,7 @@ public final class FlowingGlassView: NSView {
         paletteTimer = nil
         paletteIndex = 0
 
-        let spec = skin.backdropSpec
+        let spec = backdrop
         baseGradient.type = .axial
         baseGradient.colors = spec.baseColors.map(\.cgColor)
         // 轴向：vertical = 下(亮)→上(暗)——夜空地平线渐变（CALayer y 向上）
@@ -336,6 +355,23 @@ public final class FlowingGlassView: NSView {
             let blobHost = blob.inField ? (fieldContainer ?? contentLayer) : contentLayer
             blobHost?.addSublayer(blobLayer)
             blobLayers.append(blobLayer)
+            // 色相流动：inner/mid 同色系往返（低对比皮肤可感知流动的主要来源）。
+            // 带调色板轮换的皮肤绝不挂——rotatePalette 整体替换 contents，会打架
+            if blob.hueShift != 0, spec.rotatingPalettes == nil, !reduceMotion {
+                let shifted = SkinBackdropImageFactory.radialImage(
+                    inner: blob.innerColor.shiftedHue(byDegrees: blob.hueShift),
+                    mid: blob.midColor.map { $0.shiftedHue(byDegrees: blob.hueShift) },
+                    midLocation: blob.midLocation)
+                let hue = CABasicAnimation(keyPath: "contents")
+                hue.fromValue = blobLayer.contents
+                hue.toValue = shifted
+                hue.duration = blob.huePeriod
+                hue.autoreverses = true
+                hue.repeatCount = .infinity
+                hue.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                Self.reattachPreservingPhase(blobLayer, key: "skinHue",
+                                             initialPhase: blob.phase * 1.3) { hue }
+            }
         }
 
         for (index, ring) in spec.rings.enumerated() {
@@ -356,7 +392,10 @@ public final class FlowingGlassView: NSView {
             ringContainers.append(ringContainer)
         }
 
-        installDecoration(spec.decoration)
+        // 主装饰 + 叠加装饰（叠加不成像则流星卡/引擎看不到星点）
+        for decoration in decorations {
+            installDecoration(decoration)
+        }
 
         // 上下暗角（官方 art:after：顶部/底部压暗，层次感与文字可读性）
         if let vignetteColors = spec.vignette {
@@ -381,6 +420,11 @@ public final class FlowingGlassView: NSView {
         layoutLayers()
         syncPauseState()
         CATransaction.commit()
+    }
+
+    /// 引擎消费的装饰全集：主装饰 + 叠加装饰（overlayDecoration）。
+    private var decorations: [SkinDecoration] {
+        [backdrop.decoration] + [backdrop.overlayDecoration].compactMap { $0 }
     }
 
     private func installDecoration(_ decoration: SkinDecoration) {
@@ -465,7 +509,7 @@ public final class FlowingGlassView: NSView {
         fieldContainer?.mask?.frame = bounds
         vignetteLayer?.frame = bounds
 
-        let spec = skin.backdropSpec
+        let spec = backdrop
         let maxDim = max(bounds.width, bounds.height)
 
         // blob：frame 以 position 为锚（动画只动 position/scale）
@@ -488,7 +532,10 @@ public final class FlowingGlassView: NSView {
         for layer in decorationLayers {
             let name = layer.name ?? ""
             if name == "grid" {
-                guard case .grid(let color, let spacing, let scrollPeriod) = spec.decoration else { break }
+                guard let decoration = decorations.first(where: {
+                          if case .grid = $0 { return true }; return false
+                      }),
+                      case .grid(let color, let spacing, let scrollPeriod) = decoration else { break }
                 let step = max(spacing * min(bounds.width, bounds.height), 12)
                 // 网格线外扩 2 个间距：匀速平移 ±1 间距时无露白（无缝回绕的前提）
                 let path = CGMutablePath()
@@ -510,7 +557,7 @@ public final class FlowingGlassView: NSView {
                 layer.setValue(NSNumber(value: scrollPeriod), forKey: "gridScrollPeriod")
                 layer.setValue(NSNumber(value: Double(step)), forKey: "gridStep")
             } else if name.hasPrefix("star-") {
-                guard case .stars = spec.decoration else { break }
+                guard decorations.contains(where: { if case .stars = $0 { return true }; return false }) else { break }
                 if let anchor = layer.value(forKey: "skinAnchor") as? NSValue {
                     let p = anchor.pointValue
                     let size = (layer.value(forKey: "starSize") as? NSNumber)?.doubleValue ?? 2.4
@@ -519,7 +566,10 @@ public final class FlowingGlassView: NSView {
                                              y: bounds.height * CGFloat(p.y))
                 }
             } else if name.hasPrefix("meteor-") {
-                guard case .meteors(let streaks) = spec.decoration else { break }
+                guard let decoration = decorations.first(where: {
+                          if case .meteors = $0 { return true }; return false
+                      }),
+                      case .meteors(let streaks) = decoration else { break }
                 let index = Int(name.dropFirst("meteor-".count)) ?? 0
                 guard index < streaks.count else { break }
                 let streak = streaks[index]
@@ -563,23 +613,42 @@ public final class FlowingGlassView: NSView {
             // 公转：圆周采样（官方 flow()：椭圆光斑绕画布中心转过 angle）
             if blob.orbitPeriod > 0, blob.orbitRadius != .zero {
                 let orbitCenter = point(for: blob.center, in: bounds)
-                let samples = 72
-                var positions: [NSValue] = []
                 let baseAngle = CGFloat(blob.orbitPhase)
                 let direction = blob.orbitDirection >= 0 ? 1.0 : -1.0
-                // 采样 0...samples 共 samples+1 点：末点回到起点（首尾重合），每段等时等角，
-                // 回绕处位置与速度连续。此前为 0..<samples，只覆盖 355°——每圈末尾从第 72 点
-                // 瞬跳回第 1 点（5° 弦长，600×400 面板上 2–5pt 的可见跳动）
-                for step in 0...samples {
-                    let t = CGFloat(step) / CGFloat(samples)
-                    let angle = baseAngle + direction * t * 2 * .pi
-                    positions.append(NSValue(point: CGPoint(
-                        x: orbitCenter.x + bounds.width * blob.orbitRadius.x * cos(angle),
-                        y: orbitCenter.y + bounds.height * blob.orbitRadius.y * sin(angle))))
-                }
                 let orbit = CAKeyframeAnimation(keyPath: "position")
-                orbit.values = positions
-                orbit.duration = blob.orbitPeriod
+                if blob.orbitWobble > 0 {
+                    // 复合轨道（外摆线游移）：主椭圆转 2 圈 + 反向 3:2 次级小圆——光斑沿轨道
+                    // 忽快忽慢地「游移」，摆脱钟表式匀速圆周；采样 144 段（145 点）整环闭合，
+                    // 首尾重合、回绕无跳变。duration = 2×公转周期（主椭圆整环一圈的时长）
+                    let samples = 144
+                    let wobble = blob.orbitWobble
+                    var positions: [NSValue] = []
+                    for step in 0...samples {
+                        let u = CGFloat(step) / CGFloat(samples)
+                        let theta = baseAngle + direction * u * 2 * .pi * 2
+                        let psi = baseAngle * 1.7 - direction * u * 2 * .pi * 3
+                        positions.append(NSValue(point: CGPoint(
+                            x: orbitCenter.x + bounds.width * blob.orbitRadius.x * (cos(theta) + wobble * cos(psi)),
+                            y: orbitCenter.y + bounds.height * blob.orbitRadius.y * (sin(theta) + wobble * sin(psi)))))
+                    }
+                    orbit.values = positions
+                    orbit.duration = blob.orbitPeriod * 2
+                } else {
+                    // 匀速椭圆：采样 0...samples 共 samples+1 点：末点回到起点（首尾重合），
+                    // 每段等时等角，回绕处位置与速度连续。此前为 0..<samples，只覆盖 355°
+                    // ——每圈末尾从第 72 点瞬跳回第 1 点（5° 弦长，600×400 上 2–5pt 可见跳动）
+                    let samples = 72
+                    var positions: [NSValue] = []
+                    for step in 0...samples {
+                        let t = CGFloat(step) / CGFloat(samples)
+                        let angle = baseAngle + direction * t * 2 * .pi
+                        positions.append(NSValue(point: CGPoint(
+                            x: orbitCenter.x + bounds.width * blob.orbitRadius.x * cos(angle),
+                            y: orbitCenter.y + bounds.height * blob.orbitRadius.y * sin(angle))))
+                    }
+                    orbit.values = positions
+                    orbit.duration = blob.orbitPeriod
+                }
                 orbit.repeatCount = .infinity
                 orbit.calculationMode = .linear
                 Self.reattachPreservingPhase(blobLayer, key: "skinDrift",
@@ -601,12 +670,14 @@ public final class FlowingGlassView: NSView {
                 let breathe = CABasicAnimation(keyPath: "opacity")
                 breathe.fromValue = blob.opacityRange.lowerBound
                 breathe.toValue = blob.opacityRange.upperBound
-                breathe.duration = blob.period
+                // 呼吸与缩放解耦：1.5× 周期 + 半周期错相——同周期同相位的双重脉冲
+                // 呈机械的「呼吸灯」感（流动性第二阶段）
+                breathe.duration = blob.period * 1.5
                 breathe.autoreverses = true
                 breathe.repeatCount = .infinity
                 breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 Self.reattachPreservingPhase(blobLayer, key: "skinBreathe",
-                                             initialPhase: blob.phase) { breathe }
+                                             initialPhase: blob.phase + blob.period * 0.5) { breathe }
             }
 
             if blob.rotationAmplitude != 0 {
@@ -629,6 +700,57 @@ public final class FlowingGlassView: NSView {
         let bounds = self.bounds
         for (index, ring) in spec.rings.enumerated() where index < ringContainers.count {
             let ringHost = ringContainers[index]
+            // 连续单向环（星云漩涡）：旋转首末差整圈、线性匀速、永不回头；
+            // 形变/平移首值补到末尾自动闭环，全等值则静态不挂。
+            // 官方 alternate 环（幻彩流光）保持逐段 ease-in-out 往返。
+            if ring.continuous {
+                let rotate = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+                rotate.values = ring.rotationDegrees.map { CGFloat($0) * .pi / 180 }
+                rotate.duration = ring.period
+                rotate.autoreverses = false
+                rotate.repeatCount = .infinity
+                rotate.calculationMode = .linear
+                Self.reattachPreservingPhase(ringHost, key: "ringRotate",
+                                             initialPhase: ring.phase) { rotate }
+
+                let scaleX = Self.loopedValues(ring.scaleX)
+                let scaleY = Self.loopedValues(ring.scaleY)
+                let translations = Self.loopedTranslations(ring.translations)
+                for (values, key) in [(scaleX, "ringScaleX"), (scaleY, "ringScaleY")] {
+                    guard let values else { continue }
+                    let anim = CAKeyframeAnimation(keyPath: key == "ringScaleX"
+                                                   ? "transform.scale.x" : "transform.scale.y")
+                    anim.values = values
+                    anim.keyTimes = (0..<values.count).map {
+                        NSNumber(value: Double($0) / Double(values.count - 1))
+                    }
+                    anim.duration = ring.period
+                    anim.autoreverses = false
+                    anim.repeatCount = .infinity
+                    anim.calculationMode = .linear
+                    Self.reattachPreservingPhase(ringHost, key: key,
+                                                 initialPhase: ring.phase) { anim }
+                }
+                if let translations {
+                    let center = CGPoint(x: bounds.midX, y: bounds.midY)
+                    let drift = CAKeyframeAnimation(keyPath: "position")
+                    drift.values = translations.map {
+                        NSValue(point: CGPoint(x: center.x + bounds.width * $0.x,
+                                               y: center.y + bounds.height * $0.y))
+                    }
+                    drift.keyTimes = (0..<translations.count).map {
+                        NSNumber(value: Double($0) / Double(translations.count - 1))
+                    }
+                    drift.duration = ring.period
+                    drift.autoreverses = false
+                    drift.repeatCount = .infinity
+                    drift.calculationMode = .linear
+                    Self.reattachPreservingPhase(ringHost, key: "ringDrift",
+                                                 initialPhase: ring.phase) { drift }
+                }
+                continue
+            }
+
             let keyTimes = ring.rotationDegrees.indices.map {
                 NSNumber(value: Double($0) / Double(max(1, ring.rotationDegrees.count - 1)))
             }
@@ -690,11 +812,28 @@ public final class FlowingGlassView: NSView {
         }
     }
 
+    /// 连续环的关键帧闭环：全部等值返回 nil（静态不挂动画），否则首值补到末尾。
+    private static func loopedValues(_ values: [CGFloat]) -> [CGFloat]? {
+        guard values.contains(where: { $0 != values[0] }) else { return nil }
+        return values + [values[0]]
+    }
+
+    private static func loopedTranslations(_ values: [CGPoint]) -> [CGPoint]? {
+        guard values.contains(where: { $0 != values[0] }) else { return nil }
+        return values + [values[0]]
+    }
+
     /// 流星群动画：一个循环内只在飞行窗口划过（opacity + 位置 + 生长三重键帧）。
     private func attachMeteorAnimations() {
-        guard case .meteors(let streaks) = skin.backdropSpec.decoration else { return }
         let bounds = self.bounds
         guard bounds.width > 0 else { return }
+        for decoration in decorations {
+            guard case .meteors(let streaks) = decoration else { continue }
+            attachMeteorAnimations(streaks: streaks, bounds: bounds)
+        }
+    }
+
+    private func attachMeteorAnimations(streaks: [SkinMeteorStreak], bounds: CGRect) {
         for (index, streak) in streaks.enumerated() {
             guard let meteor = decorationLayers.first(where: { $0.name == "meteor-\(index)" }) else { continue }
             let fs = streak.flightStart, fe = streak.flightEnd
@@ -745,14 +884,22 @@ public final class FlowingGlassView: NSView {
     /// 回绕发生在画布外不可见），时长 per-star 分层（视差）；
     /// 闪烁（opacity 呼吸）独立于移动；进入点 per-index 互不相同。
     private func attachStarAnimations() {
-        guard case .stars(let field) = skin.backdropSpec.decoration else { return }
         let bounds = self.bounds
+        guard bounds.width > 0 else { return }
+        for decoration in decorations {
+            guard case .stars(let field) = decoration else { continue }
+            attachStarAnimations(field: field, bounds: bounds)
+        }
+    }
+
+    private func attachStarAnimations(field: SkinStarField, bounds: CGRect) {
         let travelLength = hypot(field.travel.x, field.travel.y)
-        guard travelLength > 0.01, bounds.width > 0 else { return }
+        // 原地闪烁星场（travel == .zero）：真实星空恒星不漂移——只挂闪烁、不挂穿越
+        let sweeps = travelLength > 0.01
         // 单位方向 × 穿越全程 = 画布对角线 × 2：散点任意位置时起终点都必然出画布
         let sweepLength = hypot(bounds.width, bounds.height) * 2
-        let sweepX = field.travel.x / travelLength * sweepLength
-        let sweepY = field.travel.y / travelLength * sweepLength
+        let sweepX = field.travel.x / max(travelLength, 0.01) * sweepLength
+        let sweepY = field.travel.y / max(travelLength, 0.01) * sweepLength
         for layer in decorationLayers where (layer.name ?? "").hasPrefix("star-") {
             let index = Int(layer.name!.dropFirst("star-".count)) ?? 0
             // 视差：时长分层 + per-star 错相
@@ -760,8 +907,8 @@ public final class FlowingGlassView: NSView {
                 + Double(index % 7) * (field.durationRange.upperBound - field.durationRange.lowerBound) / 7
             let offset = Double(index % 11) * duration / 11
 
-            // 进入点：黄金比例散点沿 travel 反向退到画布外（互不相同）
-            if let anchor = layer.value(forKey: "skinAnchor") as? NSValue {
+            // 进入点：黄金比例散点沿 travel 反向退到画布外（互不相同）；原地星场不挂
+            if sweeps, let anchor = layer.value(forKey: "skinAnchor") as? NSValue {
                 let p = anchor.pointValue
                 let entry = CGPoint(x: bounds.width * CGFloat(p.x) - sweepX * 0.5,
                                     y: bounds.height * CGFloat(p.y) - sweepY * 0.5)
@@ -795,7 +942,7 @@ public final class FlowingGlassView: NSView {
     /// 网格流动（synthwave 手法）：网格层匀速平移恰好一个间距后无缝回绕
     /// （均匀图案周期性→回绕不可见），恒速单向；线亮度霓虹脉动。
     private func attachGridAnimations() {
-        guard case .grid(_, let spacing, let scrollPeriod) = skin.backdropSpec.decoration else { return }
+        guard case .grid(_, let spacing, let scrollPeriod) = backdrop.decoration else { return }
         guard let grid = decorationLayers.first(where: { $0.name == "grid" }) else { return }
         // 间距必须从网格层自身读取（gridStep 由 layoutLayers 写在网格层上；读视图根层恒为 nil，
         // 一路落到兜底 48 → 位移与间距脱钩）。层上暂无时按布局同款公式推算
@@ -966,41 +1113,43 @@ public final class FlowingGlassView: NSView {
         if visible && !reduceMotion {
             resumeAnimations()
             attachMissingDecorationAnimations()
-            schedulePaletteRotation(spec: skin.backdropSpec)
+            schedulePaletteRotation(spec: backdrop)
         } else {
             pauseAnimations()
         }
     }
 
     /// 可见分支补挂装饰层动画（隐藏期间换肤的 rebuild 只挂光斑/彩环，装饰动画留到这里）。
-    /// 去抖：动画已在位则不重挂（反复重挂会重置相位=抖动/呆板感）；按当前皮肤的装饰类型
-    /// 分派——非该类装饰不得计入（此前无网格的皮肤每次同步都走空挂载并误增计数）。
+    /// 去抖：动画已在位则不重挂（反复重挂会重置相位=抖动/呆板感）；按装饰类型分派——
+    /// 主装饰与叠加装饰各自补挂（此前无网格的皮肤每次同步都走空挂载并误增计数）。
     private func attachMissingDecorationAnimations() {
-        switch skin.backdropSpec.decoration {
-        case .none:
-            break
-        case .grid:
-            let attached = decorationLayers.contains {
-                $0.name == "grid" && $0.animation(forKey: "gridScroll") != nil
-            }
-            if !attached {
-                attachGridAnimations()
-                decorationAttachCountForTesting += 1
-            }
-        case .stars:
-            let attached = decorationLayers.contains {
-                ($0.name ?? "").hasPrefix("star-") && $0.animation(forKey: "starTwinkle") != nil
-            }
-            if !attached {
-                attachStarAnimations()
-            }
-        case .meteors:
-            let attached = decorationLayers.contains {
-                ($0.name ?? "").hasPrefix("meteor-") && $0.animation(forKey: "meteorSweep") != nil
-            }
-            if !attached {
-                attachMeteorAnimations()
-                decorationAttachCountForTesting += 1
+        for decoration in decorations {
+            switch decoration {
+            case .none:
+                break
+            case .grid:
+                let attached = decorationLayers.contains {
+                    $0.name == "grid" && $0.animation(forKey: "gridScroll") != nil
+                }
+                if !attached {
+                    attachGridAnimations()
+                    decorationAttachCountForTesting += 1
+                }
+            case .stars:
+                let attached = decorationLayers.contains {
+                    ($0.name ?? "").hasPrefix("star-") && $0.animation(forKey: "starTwinkle") != nil
+                }
+                if !attached {
+                    attachStarAnimations()
+                }
+            case .meteors:
+                let attached = decorationLayers.contains {
+                    ($0.name ?? "").hasPrefix("meteor-") && $0.animation(forKey: "meteorSweep") != nil
+                }
+                if !attached {
+                    attachMeteorAnimations()
+                    decorationAttachCountForTesting += 1
+                }
             }
         }
     }

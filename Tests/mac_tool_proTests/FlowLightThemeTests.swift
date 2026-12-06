@@ -319,6 +319,15 @@ extension FlowLightThemeTests {
                 let wrapGap = hypot(last.x - first.x, last.y - first.y)
                 XCTAssertLessThan(wrapGap, 0.01,
                                   "\(skin.rawValue) blob-\(index) 回绕处首尾必须重合（跳变 \(wrapGap)pt）")
+                if blob.orbitWobble > 0 {
+                    // 外摆线游移轨道：145 点覆盖主椭圆 2 圈，段长天然不均——只查时长与
+                    // 闭合，等角断言不适用（见 test_engine_orbitWobble_epicycloidKeyframes）
+                    XCTAssertEqual(values.count, 145,
+                                   "\(skin.rawValue) blob-\(index) 游移轨道采样 144 段")
+                    XCTAssertEqual(drift.duration, blob.orbitPeriod * 2, accuracy: 0.001,
+                                   "\(skin.rawValue) blob-\(index) 游移轨道 duration = 2×公转周期")
+                    continue
+                }
                 // 等角：以轨道中心为原点、按椭圆半轴归一化后，相邻采样的夹角恒等于
                 // 2π/(采样数−1)——即一圈恰好被 (采样数−1) 段等分、不多不少
                 let center = CGPoint(x: size.width * blob.center.x, y: size.height * blob.center.y)
@@ -1148,7 +1157,10 @@ extension FlowLightThemeTests {
             let center = CGPoint(x: width * blob.center.x, y: height * blob.center.y)
             let orbit = hypot((shown.position.x - center.x) / (width * blob.orbitRadius.x),
                               (shown.position.y - center.y) / (height * blob.orbitRadius.y))
-            XCTAssertEqual(orbit, 1, accuracy: 0.1, "blob-\(index) 重开后必须已在公转轨道上（归一化 \(orbit)）")
+            // 游移轨道的半径在 [1−w, 1+w]（外摆线次级摆幅），纯椭圆为 1
+            let tolerance = 0.1 + Double(blob.orbitWobble)
+            XCTAssertEqual(orbit, 1, accuracy: tolerance,
+                           "blob-\(index) 重开后必须已在公转轨道上（归一化 \(orbit)）")
         }
         glass.removeFromSuperview()
     }
@@ -1272,5 +1284,260 @@ extension FlowLightThemeTests {
                                 "\(target.skin.rawValue) 重开后 \(target.layer).\(key) 必须已挂载")
             }
         }
+    }
+}
+
+// MARK: - 引擎动效语言 v2（流动性第二阶段：游移轨道/呼吸解耦/色相流动/连续环/叠加装饰/原地闪烁）
+
+extension FlowLightThemeTests {
+
+    /// 合成规格注入：specOverride 优先于当前皮肤规格——测试用小规格验证引擎行为。
+    func test_engine_specInjection_usesOverrideSpec() {
+        let custom = Self.makeSpec(
+            blobs: [Self.makeBlob()],
+            decoration: .none)
+        let glass = FlowingGlassView(skin: .calm, reduceMotion: false, spec: custom)
+        glass.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        var blobs: [CALayer] = []
+        func walk(_ layer: CALayer) {
+            if (layer.value(forKey: "name") as? String)?.hasPrefix("blob-") == true { blobs.append(layer) }
+            layer.sublayers?.forEach(walk)
+        }
+        walk(glass.layer!)
+        XCTAssertEqual(blobs.count, 1, "应使用注入规格（1 个光斑），而非 calm 的 2 个")
+    }
+
+    /// 复合轨道（外摆线游移）：主椭圆转 2 圈 + 反向 3:2 次级小圆，145 点首尾重合、
+    /// duration = 2×公转周期、采样点符合公式、归一化半径 ∈ [1−w, 1+w]、段长忽快忽慢；
+    /// wobble == 0 保持 73 点匀速椭圆。
+    func test_engine_orbitWobble_epicycloidKeyframes() throws {
+        let blob = Self.makeBlob(orbitRadius: CGPoint(x: 0.2, y: 0.1), orbitPeriod: 10,
+                                 orbitPhase: 0.5, orbitWobble: 0.4)
+        let glass = Self.makeGlass(spec: Self.makeSpec(blobs: [blob]), size: CGSize(width: 600, height: 400))
+        let layer = try XCTUnwrap(layer(named: "blob-0", in: glass))
+        let drift = try XCTUnwrap(layer.animation(forKey: "skinDrift") as? CAKeyframeAnimation)
+        let values = try XCTUnwrap(drift.values as? [NSValue])
+        XCTAssertEqual(values.count, 145, "外摆线采样 144 段 + 首尾重合点")
+        XCTAssertEqual(drift.duration, 20, accuracy: 0.001, "duration = 2×公转周期")
+        let p0 = values[0].pointValue, pN = values[144].pointValue
+        XCTAssertEqual(p0.x, pN.x, accuracy: 0.5, "首尾重合（回绕无跳变）")
+        XCTAssertEqual(p0.y, pN.y, accuracy: 0.5)
+
+        let bounds = glass.bounds
+        let centerX = bounds.width * blob.center.x
+        let centerY = bounds.height * blob.center.y
+        let rx = bounds.width * blob.orbitRadius.x
+        let ry = bounds.height * blob.orbitRadius.y
+        let wobble: CGFloat = 0.4
+        for step in stride(from: 0, through: 144, by: 16) {
+            let u = Double(step) / 144
+            let theta = Double(blob.orbitPhase) + u * 2 * .pi * 2
+            let psi = Double(blob.orbitPhase) * 1.7 - u * 2 * .pi * 3
+            let ex = centerX + rx * (CGFloat(cos(theta)) + wobble * CGFloat(cos(psi)))
+            let ey = centerY + ry * (CGFloat(sin(theta)) + wobble * CGFloat(sin(psi)))
+            let actual = values[step].pointValue
+            XCTAssertEqual(actual.x, ex, accuracy: 0.5, "step \(step) x 偏离外摆线公式")
+            XCTAssertEqual(actual.y, ey, accuracy: 0.5, "step \(step) y 偏离外摆线公式")
+            // 归一化（椭圆坐标）半径 ∈ [1−w, 1+w]
+            let nx = (actual.x - centerX) / rx
+            let ny = (actual.y - centerY) / ry
+            let norm = hypot(nx, ny)
+            XCTAssertLessThanOrEqual(norm, 1.42, "step \(step) 归一化半径超出摆幅")
+        }
+        // 段长忽快忽慢（外摆线本性）：max/min > 1.3
+        var lengths: [CGFloat] = []
+        for step in 0..<144 {
+            let a = values[step].pointValue, b = values[step + 1].pointValue
+            lengths.append(hypot(b.x - a.x, b.y - a.y))
+        }
+        let maxLen = lengths.max()!, minLen = lengths.min()!
+        XCTAssertGreaterThan(maxLen / max(minLen, 0.0001), 1.3,
+                             "段长比 \(maxLen / minLen) —— 游移必须忽快忽慢（非匀速）")
+    }
+
+    /// wobble == 0：保持原匀速椭圆公转（73 点整圆、duration = 公转周期）。
+    func test_engine_noWobble_keepsCircularOrbit() throws {
+        let blob = Self.makeBlob(orbitRadius: CGPoint(x: 0.2, y: 0.1), orbitPeriod: 10)
+        let glass = Self.makeGlass(spec: Self.makeSpec(blobs: [blob]), size: CGSize(width: 600, height: 400))
+        let drift = try XCTUnwrap(layer(named: "blob-0", in: glass)?.animation(forKey: "skinDrift") as? CAKeyframeAnimation)
+        XCTAssertEqual(drift.values?.count, 73)
+        XCTAssertEqual(drift.duration, 10, accuracy: 0.001)
+    }
+
+    /// 呼吸解耦：透明度呼吸与缩放不再同周期同相位（同步脉冲显机械）——
+    /// breathe duration = 1.5×period、初相错开半周期。
+    func test_engine_breathe_decoupledFromScale() throws {
+        let blob = Self.makeBlob(period: 12, phase: 3, opacityRange: 0.3...0.7)
+        let glass = Self.makeGlass(spec: Self.makeSpec(blobs: [blob]), size: CGSize(width: 400, height: 300))
+        let blobLayer = try XCTUnwrap(layer(named: "blob-0", in: glass))
+        let scale = try XCTUnwrap(blobLayer.animation(forKey: "skinScale")) as CAAnimation
+        let breathe = try XCTUnwrap(blobLayer.animation(forKey: "skinBreathe")) as CAAnimation
+        XCTAssertEqual(scale.duration, 12, accuracy: 0.001)
+        XCTAssertEqual(breathe.duration, 18, accuracy: 0.001, "呼吸周期 = 1.5×缩放周期（去同步）")
+        let layerNow = blobLayer.convertTime(CACurrentMediaTime(), from: nil)
+        XCTAssertEqual(layerNow - scale.beginTime, 3, accuracy: 0.1, "缩放相位 = phase")
+        XCTAssertEqual(layerNow - breathe.beginTime, 9, accuracy: 0.1, "呼吸相位 = phase + 半周期")
+    }
+
+    /// 色相流动：hueShift ≠ 0 的光斑挂 contents 交叉动画（from/to 均为位图、
+    /// 两图中心像素色相差 ≈ hueShift）；带调色板轮换的皮肤绝不挂。
+    func test_engine_hueFlow_contentsAnimation() throws {
+        let magenta = NSColor(srgbRed: 0.85, green: 0.15, blue: 0.55, alpha: 0.6)
+        let blob = Self.makeBlob(innerColor: magenta, hueShift: 20, huePeriod: 8)
+        let glass = Self.makeGlass(spec: Self.makeSpec(blobs: [blob]), size: CGSize(width: 400, height: 300))
+        let blobLayer = try XCTUnwrap(layer(named: "blob-0", in: glass))
+        let hue = try XCTUnwrap(blobLayer.animation(forKey: "skinHue") as? CABasicAnimation,
+                                "色相流动动画必须挂载")
+        let from = try XCTUnwrap(hue.fromValue) as! CGImage
+        let to = try XCTUnwrap(hue.toValue) as! CGImage
+        let hueDelta = try Self.centerPixelHueDelta(from: from, to: to)
+        XCTAssertEqual(hueDelta, 20, accuracy: 5, "两图中心像素色相应相差 hueShift 度（实际 \(hueDelta)）")
+        XCTAssertEqual(hue.duration, 8, accuracy: 0.001)
+
+        // 默认规格（现有皮肤 hueShift 默认 0）不挂
+        let plain = FlowingGlassView(skin: .calm)
+        plain.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        plain.layoutSubtreeIfNeeded()
+        plain.layout()
+        XCTAssertNil(layer(named: "blob-0", in: plain)?.animation(forKey: "skinHue"),
+                     "hueShift = 0 不得挂色相动画")
+
+        // 调色板轮换皮肤（幻彩流光）不挂——rotatePalette 会整体替换 contents
+        let prismatic = FlowingGlassView(skin: .prismaticFlow)
+        prismatic.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        prismatic.layoutSubtreeIfNeeded()
+        prismatic.layout()
+        XCTAssertNil(layer(named: "blob-0", in: prismatic)?.animation(forKey: "skinHue"),
+                     "调色板轮换皮肤不得挂色相动画")
+    }
+
+    /// 连续环：单向整圈线性旋转（不 autoreverse）、无逐段缓动；scale/translate 全等值
+    /// 时不挂形变动画。非连续环保持官方 alternate 往返。
+    func test_engine_continuousRing_unidirectionalLoop() throws {
+        let ring = SkinRing(
+            conicColors: [.systemRed, .systemGreen, .systemBlue, .systemRed],
+            startAngleDegrees: 0, innerRadius: 0.3, outerRadius: 0.9, alpha: 0.3,
+            maskStops: [0.0, 0.44, 0.58, 1.0],
+            rotationDegrees: [0, 360], scaleX: [1], scaleY: [1],
+            period: 40, continuous: true)
+        let glass = Self.makeGlass(spec: Self.makeSpec(blobs: [Self.makeBlob()], rings: [ring]),
+                                   size: CGSize(width: 400, height: 300))
+        let host = try XCTUnwrap(layer(named: "ring-0", in: glass))
+        let rotate = try XCTUnwrap(host.animation(forKey: "ringRotate") as? CAKeyframeAnimation)
+        XCTAssertFalse(rotate.autoreverses, "连续环不得往返")
+        let degrees = try XCTUnwrap(rotate.values as? [CGFloat])
+        XCTAssertEqual(degrees, [0, CGFloat.pi * 2], "连续环旋转 [0, 2π]")
+        XCTAssertNil(host.animation(forKey: "ringScaleX"), "等值形变不得挂动画")
+        XCTAssertNil(host.animation(forKey: "ringScaleY"))
+        // 对照：官方 alternate（幻彩流光谱环）保持往返
+        let prismatic = FlowingGlassView(skin: .prismaticFlow)
+        prismatic.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        prismatic.layoutSubtreeIfNeeded()
+        prismatic.layout()
+        let official = try XCTUnwrap(layer(named: "ring-0", in: prismatic)?.animation(forKey: "ringRotate"))
+        XCTAssertTrue(official.autoreverses, "官方 alternate 环必须往返")
+    }
+
+    /// 叠加装饰与主装饰并存：各自 installDecoration、各自布局、各自补挂动画（去抖）。
+    func test_engine_overlayDecoration_installedAndAnimated() throws {
+        let spec = Self.makeSpec(
+            blobs: [Self.makeBlob()],
+            decoration: .meteors([SkinMeteorStreak(startX: 0.8, startY: 0.85, length: 0.1,
+                                                   angleDegrees: -22, cycle: 9, delay: 1)]),
+            overlay: .stars(Self.makeStarField(travel: .zero, count: 6)))
+        let glass = Self.makeGlass(spec: spec, size: CGSize(width: 400, height: 300))
+        let meteor = try XCTUnwrap(layer(named: "meteor-0", in: glass))
+        XCTAssertNotNil(meteor.animation(forKey: "meteorSweep"), "主装饰流星动画必须挂载")
+        let star = try XCTUnwrap(layer(named: "star-0", in: glass))
+        XCTAssertNotNil(star.animation(forKey: "starTwinkle"), "叠加星点动画必须挂载")
+        XCTAssertNil(star.animation(forKey: "starSweep"), "travel = 0 的星点不穿越")
+        // 去抖：重复可见同步不重挂
+        glass.syncPauseStateForTesting(forceVisible: true)
+        glass.syncPauseStateForTesting(forceVisible: true)
+        let starAgain = try XCTUnwrap(layer(named: "star-1", in: glass))
+        XCTAssertNotNil(starAgain.animation(forKey: "starTwinkle"), "补挂路径对叠加装饰同样生效")
+    }
+
+    /// 原地闪烁星场（travel == .zero）：只挂闪烁、不挂穿越（真实星空：恒星不漂移）。
+    func test_engine_inPlaceStars_twinkleOnly() throws {
+        let spec = Self.makeSpec(blobs: [Self.makeBlob()],
+                                 decoration: .stars(Self.makeStarField(travel: .zero, count: 4)))
+        let glass = Self.makeGlass(spec: spec, size: CGSize(width: 400, height: 300))
+        let star = try XCTUnwrap(layer(named: "star-0", in: glass))
+        XCTAssertNotNil(star.animation(forKey: "starTwinkle"), "原地星点必须闪烁")
+        XCTAssertNil(star.animation(forKey: "starSweep"), "原地星点不得穿越")
+    }
+
+    // MARK: 合成规格与探针助手
+
+    private static func makeGlass(spec: SkinBackdropSpec, size: CGSize) -> FlowingGlassView {
+        let glass = FlowingGlassView(skin: .calm, reduceMotion: false, spec: spec)
+        glass.frame = NSRect(origin: .zero, size: size)
+        glass.layoutSubtreeIfNeeded()
+        glass.layout()
+        glass.syncPauseStateForTesting(forceVisible: true)
+        return glass
+    }
+
+    /// 位图中心像素色相差（度）：radial 图中心色 = innerColor，HSB H 分量差（跨 0/1 环取最短）。
+    private static func centerPixelHueDelta(from: CGImage, to: CGImage) throws -> Double {
+        func centerHue(_ image: CGImage) throws -> Double {
+            let w = image.width, h = image.height
+            var data = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8,
+                                bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            let i = (h / 2 * w + w / 2) * 4
+            let r = CGFloat(data[i]) / 255, g = CGFloat(data[i + 1]) / 255, b = CGFloat(data[i + 2]) / 255
+            let color = NSColor(red: r, green: g, blue: b, alpha: 1)
+            var hue: CGFloat = 0, sat: CGFloat = 0, bright: CGFloat = 0, alpha: CGFloat = 0
+            color.usingColorSpace(.sRGB)!.getHue(&hue, saturation: &sat, brightness: &bright, alpha: &alpha)
+            return Double(hue)
+        }
+        let h0 = try centerHue(from), h1 = try centerHue(to)
+        let delta = abs(h1 - h0)
+        return min(delta, 1 - delta) * 360
+    }
+}
+
+extension FlowLightThemeTests {
+    // MARK: 合成规格工厂（引擎行为测试用；默认值 = 引擎消费路径的最小合法规格）
+
+    private static func makeBlob(
+        innerColor: NSColor = NSColor(srgbRed: 0.8, green: 0.2, blue: 0.5, alpha: 0.5),
+        orbitRadius: CGPoint = .zero, orbitPeriod: Double = 0,
+        orbitDirection: CGFloat = 1, orbitPhase: Double = 0, orbitWobble: CGFloat = 0,
+        radius: CGFloat = 0.4, period: Double = 12, phase: Double = 3,
+        opacityRange: ClosedRange<CGFloat> = 0.4...0.8,
+        hueShift: CGFloat = 0, huePeriod: Double = 10) -> SkinBlob {
+        SkinBlob(innerColor: innerColor,
+                 center: CGPoint(x: 0.5, y: 0.5),
+                 orbitRadius: orbitRadius, orbitPeriod: orbitPeriod,
+                 orbitDirection: orbitDirection, orbitPhase: orbitPhase,
+                 orbitWobble: orbitWobble,
+                 radius: radius, toScale: 1.1, period: period, phase: phase,
+                 opacityRange: opacityRange,
+                 hueShift: hueShift, huePeriod: huePeriod)
+    }
+
+    private static func makeStarField(travel: CGPoint, count: Int) -> SkinStarField {
+        SkinStarField(count: count,
+                      color: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.9),
+                      glowColor: NSColor(srgbRed: 0.7, green: 0.6, blue: 1, alpha: 0.3),
+                      durationRange: 24...48,
+                      travel: travel,
+                      sizeRange: 1.6...3.2)
+    }
+
+    private static func makeSpec(blobs: [SkinBlob],
+                                 rings: [SkinRing] = [],
+                                 decoration: SkinDecoration = .none,
+                                 overlay: SkinDecoration? = nil) -> SkinBackdropSpec {
+        SkinBackdropSpec(
+            baseColors: [NSColor(srgbRed: 0.05, green: 0.04, blue: 0.09, alpha: 1),
+                         NSColor(srgbRed: 0.10, green: 0.07, blue: 0.18, alpha: 1)],
+            blobs: blobs, rings: rings, decoration: decoration,
+            rotatingPalettes: nil, overlayDecoration: overlay)
     }
 }
