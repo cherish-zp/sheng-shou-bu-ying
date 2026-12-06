@@ -194,6 +194,19 @@ final class GhostCursorTests: XCTestCase {
         XCTAssertLessThan(current.distance(to: target), 0.1, "多次迭代必须收敛到目标")
     }
 
+    // MARK: - 跟随零延迟（滞后 = 真实箭头露出）
+
+    /// 幽灵跟随真实指针必须零延迟：任何滞后都会让系统箭头从幽灵前侧露出来
+    /// （真机实证：静态对齐良好但快速移动时仍看到原箭头）。
+    func test_followFactor_isZeroLatency() {
+        XCTAssertEqual(GhostCursorModel.followFactor, 1.0, "跟随系数必须为 1.0（零延迟）")
+        let start = CGPoint(x: 0, y: 0)
+        let target = CGPoint(x: 400, y: 300)
+        XCTAssertEqual(GhostCursorModel.smoothed(start, toward: target,
+                                                 factor: GhostCursorModel.followFactor),
+                       target, "零延迟下必须一步直达目标点")
+    }
+
     // MARK: - 调色板（参考样式取色）
 
     /// 参考样式色板：蓝色主体 + 白描边 + 蓝辉光，三色齐备且主体为蓝。

@@ -22,7 +22,8 @@ final class GhostCursorModule: NSObject, AppModule {
     private var hotspotInPanel = CGPoint.zero
     /// 系统指针当前是否被本模块隐藏（幂等 unhide 用）。
     private var systemCursorHidden = false
-    private let smoothing: CGFloat = 0.55
+    /// 零延迟（滞后 = 真实箭头从头侧露出；见 GhostCursorModel.followFactor）
+    private let smoothing = GhostCursorModel.followFactor
     private let panelSize: CGFloat = 120
     private let ghostSize: CGFloat = 96
 

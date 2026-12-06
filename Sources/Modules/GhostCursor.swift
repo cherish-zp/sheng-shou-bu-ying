@@ -235,6 +235,10 @@ public struct GhostRippleSpec {
 }
 
 public extension GhostCursorModel {
+    /// 跟随系数：**1.0 = 零延迟**。幽灵必须与真实指针同刻同点——任何平滑滞后都会让
+    /// 真实箭头从幽灵前侧露出（真机实证：静态对齐再好，快速移动时仍看到原箭头）。
+    static let followFactor: CGFloat = 1.0
+
     /// 指数平滑插值：幽灵向真实指针收敛（factor ∈ 0...1，1 = 即时）。
     static func smoothed(_ current: CGPoint, toward target: CGPoint, factor: CGFloat) -> CGPoint {
         let f = min(max(factor, 0), 1)
