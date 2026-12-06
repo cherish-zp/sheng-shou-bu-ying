@@ -83,6 +83,145 @@ final class SkinBackdropImageFactoryTests: XCTestCase {
         }
     }
 
+    // MARK: - conic 彩环：逐像素语义与接缝（楔形画法的接缝真机实证为星形摩尔纹）
+
+    /// 语义不变契约（重写前后都须通过）：角度 → 色走 CG conic 语义（+x 轴起、逆时针），
+    /// 取色 = 首尾相接均匀分布线性插值；环带 alpha 遮罩四段与 maskStops 一致。
+    func test_conicRingImage_semanticsConsistent() throws {
+        let colors: [NSColor] = [
+            .systemRed, .systemGreen, .systemBlue, .systemRed,   // 首尾相接闭环
+        ]
+        let startAngle: CGFloat = 30
+        let image = try XCTUnwrap(SkinBackdropImageFactory.conicRingImage(
+            conicColors: colors, startAngleDegrees: startAngle, maskStops: [0.2, 0.4, 0.6, 0.8]))
+        // 直接读位图（RGBA8 premultiplied；内存首行 = 图像顶部）
+        let (w, h, data) = try rawRGBA(image)
+        func sample(_ angleDeg: CGFloat) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
+            let rad = angleDeg * .pi / 180
+            // CG 坐标（原点左下）：内存行 = h − 1 − y
+            let x = Int(0.5 * CGFloat(w) + 0.5 * CGFloat(h) / 2 * cos(rad) - 0.5)
+            let y = Int(0.5 * CGFloat(h) + 0.5 * CGFloat(h) / 2 * sin(rad) - 0.5)
+            let i = ((h - 1 - y) * w + x) * 4
+            return (CGFloat(data[i]) / 255, CGFloat(data[i + 1]) / 255,
+                    CGFloat(data[i + 2]) / 255, CGFloat(data[i + 3]) / 255)
+        }
+        // 各色段中部（避开颜色边界）：期望 t = ((φ − start) mod 360)/360
+        for angle in stride(from: 60.0, to: 360.0, by: 30.0) {
+            let p = sample(CGFloat(angle))
+            var t = (Double(angle) - Double(startAngle)) / 360
+            t = t - floor(t)
+            let expected = Self.interpolateExpectation(colors, at: t)
+            XCTAssertEqual(p.0, expected.0, accuracy: 0.03, "angle=\(angle) R 通道偏移（实际 \(p) 期望 \(expected)）")
+            XCTAssertEqual(p.1, expected.1, accuracy: 0.03, "angle=\(angle) G 通道偏移")
+            XCTAssertEqual(p.2, expected.2, accuracy: 0.03, "angle=\(angle) B 通道偏移")
+            XCTAssertGreaterThan(p.3, 0.95, "angle=\(angle) 环带应不透明（实际 \(p.3)）")
+        }
+        // 遮罩四段：r < 0.2 与 r > 0.8 透空；羽化中点约半透明
+        func alphaAt(radius: CGFloat) -> CGFloat {
+            let i = ((h - 1 - Int(0.5 * CGFloat(h))) * w + Int(0.5 * CGFloat(w) + radius * CGFloat(w) / 2 - 0.5)) * 4
+            return CGFloat(data[i + 3]) / 255
+        }
+        XCTAssertEqual(alphaAt(radius: 0.1), 0, accuracy: 0.02, "内孔应透空")
+        XCTAssertEqual(alphaAt(radius: 0.9), 0, accuracy: 0.02, "环外应透空")
+        XCTAssertEqual(alphaAt(radius: 0.3), 0.5, accuracy: 0.08, "羽化带中点约半透明")
+    }
+
+    /// interpolate 语义的测试侧复刻（与工厂实现一致的取色公式）。
+    private static func interpolateExpectation(_ colors: [NSColor], at t: Double) -> (CGFloat, CGFloat, CGFloat) {
+        let clamped = min(max(t, 0), 0.999999)
+        let scaled = clamped * Double(colors.count - 1)
+        let index = min(Int(scaled), colors.count - 2)
+        let frac = CGFloat(scaled - Double(index))
+        let a = colors[index].usingColorSpace(.deviceRGB)!
+        let b = colors[index + 1].usingColorSpace(.deviceRGB)!
+        return (a.redComponent + (b.redComponent - a.redComponent) * frac,
+                a.greenComponent + (b.greenComponent - a.greenComponent) * frac,
+                a.blueComponent + (b.blueComponent - a.blueComponent) * frac)
+    }
+
+    private func rawRGBA(_ image: CGImage) throws -> (Int, Int, [UInt8]) {
+        let w = image.width, h = image.height
+        var data = [UInt8](repeating: 0, count: w * h * 4)
+        let ctx = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8,
+                            bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.interpolationQuality = .none
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return (w, h, data)
+    }
+
+    /// 接缝根除契约：全保留带内沿圆周密集采样，每个采样点与切向邻域中位数比较——
+    /// 楔形接缝（每 0.5° 一条抗锯齿暗线，缩放采样后成摩尔纹）表现为对邻域中位数的
+    /// 周期性偏差。实测（512px）：旧楔形实现比例 82.1%、最大偏差 70/255（整环欠覆盖）；
+    /// 逐像素实现比例 <2%、最大偏差 3.0/255——残差来自 conic 颜色梯度陡处的像素量化
+    /// 锯齿（非接缝），阈值 4/255 仍保有 17 倍检测余量。
+    func test_conicRingImage_noSeamArtifacts() throws {
+        let colors: [NSColor] = [
+            NSColor(srgbRed: 0.063, green: 0.886, blue: 1.0, alpha: 1),
+            NSColor(srgbRed: 0.09, green: 0.349, blue: 1.0, alpha: 1),
+            NSColor(srgbRed: 0.475, green: 0.22, blue: 1.0, alpha: 1),
+            NSColor(srgbRed: 1.0, green: 0.055, blue: 0.718, alpha: 1),
+            NSColor(srgbRed: 1.0, green: 0.235, blue: 0.412, alpha: 1),
+            NSColor(srgbRed: 1.0, green: 0.608, blue: 0.184, alpha: 1),
+            NSColor(srgbRed: 1.0, green: 0.843, blue: 0.502, alpha: 1),
+            NSColor(srgbRed: 0.063, green: 0.886, blue: 1.0, alpha: 1),
+        ]
+        let image = try XCTUnwrap(SkinBackdropImageFactory.conicRingImage(
+            conicColors: colors, startAngleDegrees: 32, maskStops: [0.15, 0.35, 0.52, 0.71]))
+        let (w, h, data) = try rawRGBA(image)
+        let half = CGFloat(h) / 2
+        var worstRatio: Double = 0
+        var worstMax: Double = 0
+        // 全保留带 [0.35, 0.52] 内三个半径（留出像素量化余量）
+        for rFrac in [CGFloat(0.38), 0.43, 0.48] {
+            let r = rFrac * half
+            let samples = 4096
+            var values: [Double] = []
+            var reds: [Double] = []
+            for i in 0..<samples {
+                let ang = Double(i) / Double(samples) * 2 * .pi
+                let x = Int(0.5 * CGFloat(w) + r * CGFloat(cos(ang)))
+                let y = Int(0.5 * CGFloat(h) + r * CGFloat(sin(ang)))
+                let idx = ((h - 1 - y) * w + x) * 4
+                values.append(Double(data[idx + 1]) + Double(data[idx + 2]))
+                reds.append(Double(data[idx]))
+            }
+            // 切向邻域中位数（±24 采样点 ≈ ±4.7px，缝宽 ~1px 不污染中位数）
+            let win = 24
+            var exceeded = 0
+            var maxDev = 0.0
+            for i in 0..<samples {
+                var window: [Double] = []
+                for d in -win...win {
+                    let j = (i + d + samples) % samples
+                    window.append(values[j])
+                }
+                window.sort()
+                let median = window[win]
+                let dev = abs(values[i] - median)
+                maxDev = max(maxDev, dev)
+                if dev > 1.0 { exceeded += 1 }
+            }
+            let ratio = Double(exceeded) / Double(samples)
+            worstRatio = max(worstRatio, ratio)
+            worstMax = max(worstMax, maxDev)
+        }
+        XCTAssertLessThan(worstRatio, 0.02,
+            String(format: "接缝比例 %.1f%% 超标（楔形抗锯齿暗线的摩尔纹）", worstRatio * 100))
+        XCTAssertLessThan(worstMax, 4.0,
+            String(format: "接缝最大偏差 %.1f/255 超标", worstMax))
+    }
+
+    /// 生成耗时护栏（512px；逐像素 O(面积)，防退化成超线性）。
+    func test_conicRingImage_generationWithinBudget() throws {
+        let colors = (0..<8).map { _ in NSColor.systemBlue }
+        let start = Date()
+        _ = try XCTUnwrap(SkinBackdropImageFactory.conicRingImage(
+            conicColors: colors, startAngleDegrees: 0, maskStops: [0.15, 0.35, 0.52, 0.71]))
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertLessThan(elapsed, 0.4, "512px 生成耗时 \(elapsed)s 超预算")
+    }
+
     // MARK: - field 渐隐遮罩
 
     /// field 遮罩位图的径向轮廓：中心不透明、inner 起线性渐隐、inner+fade 处全透明、各向同性
