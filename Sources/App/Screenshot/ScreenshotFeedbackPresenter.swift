@@ -198,6 +198,13 @@ final class ScreenshotFeedbackPresenter {
             panel.alphaValue = 0
             panel.orderOut(nil)
         })
+        // 兜底：**completion 本身**也可能不执行——后台进程 / 窗口被遮挡时
+        // AppKit 可跳过动画事务，completion 永不回调（xctest 实测稳定复现：
+        // 单跑 Toast 测试残留 1 个 alpha=1 面板）。定时强制落盘（幂等）。
+        DispatchQueue.main.asyncAfter(deadline: .now() + Spec.fadeOutDuration + 0.1) {
+            panel.alphaValue = 0
+            panel.orderOut(nil)
+        }
     }
 
     // MARK: - Alert
