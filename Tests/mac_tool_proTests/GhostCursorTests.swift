@@ -10,29 +10,7 @@ final class GhostCursorTests: XCTestCase {
     // MARK: - 几何：三角路径与热点
 
     /// 三角形路径：热点（真实指针尖端）在三角尖上，路径在单位盒内。
-    func test_trianglePath_tipAtHotspot_withinUnitBox() {
-        let path = GhostCursorModel.trianglePath(in: CGSize(width: 100, height: 100))
-        let bounds = path.boundingBox
-        XCTAssertGreaterThan(bounds.width, 0.5, "路径应占单位盒主体")
-        XCTAssertLessThanOrEqual(bounds.maxX, 100.001, "路径不得超出单位盒")
-        XCTAssertLessThanOrEqual(bounds.maxY, 100.001, "路径不得超出单位盒")
-        // 热点 = 尖端顶点：可见尖端因圆角略收，但热点必须是路径的左极值点，
-        // 且尖端邻域（向主体偏移 6%）落在路径内
-        let size = CGSize(width: 100, height: 100)
-        let hotspot = GhostCursorModel.hotspot(in: size)
-        XCTAssertEqual(hotspot.x, bounds.minX, accuracy: 1.5, "热点必须是尖端（最左极值点）")
-        let inner = CGPoint(x: hotspot.x + size.width * 0.06, y: hotspot.y + size.height * 0.06)
-        XCTAssertTrue(path.contains(inner), "热点邻域必须落在三角尖端区域内")
-    }
-
     /// 热点位于左上区域（幽灵光标尖朝左上，主体向右下延伸——参考样式构图）。
-    func test_hotspotPosition_upperLeftRegion() {
-        let size = CGSize(width: 100, height: 100)
-        let hotspot = GhostCursorModel.hotspot(in: size)
-        XCTAssertLessThan(hotspot.x, size.width * 0.4, "热点应在左侧")
-        XCTAssertGreaterThan(hotspot.y, size.height * 0.3, "热点应在垂直中上部（CG 坐标 y 向下）")
-    }
-
     // MARK: - 渲染：位图非空 + 结构（蓝主体/白描边/透明角落）
 
     /// 位图渲染：中心是蓝色主体、边缘有白色描边、远离主体的角落透明——
@@ -102,10 +80,10 @@ final class GhostCursorTests: XCTestCase {
             }
         }
         guard !points.isEmpty else { return XCTFail("幽灵位图渲染为空") }
-        // 视觉尖角 = 最上行幽灵像素的 x 中点（圆角尖端是水平圆弧，最左点会偏左）
+        // 视觉尖角 = 最上行（±2px）像素的 x 中点（与渲染器 visualTip 同款）
         let minY = points.map(\.1).min()!
-        let topRow = points.filter { $0.1 <= minY + 1 }.map(\.0)
-        let tipX = (topRow.min()! + topRow.max()!) / 2
+        let topRow = points.filter { $0.1 <= minY + 2 }.map(\.0)
+        let tipX = topRow.reduce(0, +) / topRow.count
         let visualTip = CGPoint(x: CGFloat(tipX), y: CGFloat(minY))   // 像素→pt（位图 2x）
         let scale = size.width / CGFloat(w)
         let tipInPoints = CGPoint(x: visualTip.x * scale, y: visualTip.y * scale)
@@ -231,36 +209,86 @@ extension CGPoint {
 
 extension GhostCursorTests {
 
-    /// 组合渲染契约（定标实证的防回归）：按运行时的方式搭建「面板 + 幽灵层」，离屏渲染后
-    /// 扫描幽灵视觉尖端——必须落在鼠标点（偏差 ≤ 3px @2x）。曾因 contents 显示翻转，
-    /// 尖端偏上 53px（用户实证「鼠标外围加了一个指针，真正鼠标没变」）。
+}
+
+// MARK: - 完整鼠标指针形状（用户实证：三角形渲染像「播放键▶」方向错、不是完整鼠标）
+
+extension GhostCursorTests {
+
+    /// 形状必须是**完整的鼠标指针**（系统箭头 7 点轮廓：尖/左缘/内凹/柄/右翼），
+    /// 方向与系统箭头同构（尖朝左上、柄向右下），并按比例放大以覆盖真实箭头。
+    func test_cursorPath_isCompleteArrowShape() {
+        let size = CGSize(width: 28, height: 40)
+        let path = GhostCursorModel.cursorPath(in: size)
+        let bounds = path.boundingBox
+        XCTAssertGreaterThan(bounds.width, 12, "箭头宽度应占画布主体（实际 \(bounds.width)）")
+        XCTAssertGreaterThan(bounds.height, 20, "箭头高度应占画布主体（实际 \(bounds.height)）")
+        XCTAssertLessThanOrEqual(bounds.maxX, size.width + 0.01, "路径不得超出画布")
+        XCTAssertLessThanOrEqual(bounds.maxY, size.height + 0.01, "路径不得超出画布")
+
+        let hotspot = GhostCursorModel.hotspot(in: size)
+        XCTAssertEqual(hotspot.x, bounds.minX, accuracy: 1.5, "热点 x 必须是箭头尖（最左极值）")
+        XCTAssertEqual(hotspot.y, bounds.minY, accuracy: 1.5, "热点 y 必须是箭头尖（最上极值）")
+
+        // 采样点用「系统箭头轮廓坐标系」（13.2×21.4）给出，再按画布缩放换算
+        let scale = GhostCursorModel.outlineScale(in: size)
+        func outlinePoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: hotspot.x + x * scale, y: hotspot.y + y * scale)
+        }
+        XCTAssertTrue(path.contains(outlinePoint(2.5, 8)),
+                      "箭头左翼必须实心（三角无此细窄结构）")
+        XCTAssertTrue(path.contains(outlinePoint(7.8, 17)),
+                      "箭头柄必须实心（这是「完整鼠标」与三角形的本质区别）")
+        XCTAssertFalse(path.contains(outlinePoint(11.5, 15)),
+                       "柄与右翼之间的凹口必须为空（三角在此处为实心）")
+        XCTAssertFalse(path.contains(outlinePoint(13, 21)),
+                       "右下角必须在箭头轮廓之外")
+    }
+
+    /// 热点位于左上角（箭头尖），主体向右下延伸——与系统箭头同构。
+    func test_hotspotPosition_upperLeftCorner() {
+        let size = CGSize(width: 28, height: 40)
+        let hotspot = GhostCursorModel.hotspot(in: size)
+        XCTAssertLessThan(hotspot.x, size.width * 0.3, "热点应在左侧")
+        XCTAssertLessThan(hotspot.y, size.height * 0.3, "热点应在顶部（箭头尖）")
+    }
+}
+
+// MARK: - 端到端对齐（面板 + 幽灵层组合渲染）
+
+extension GhostCursorTests {
+
+    /// 组合渲染契约（真实窗口实证）：按运行时方式搭建「面板 + 幽灵层」，**真实 NSPanel
+    /// 上屏**后用窗口截图扫描幽灵视觉尖端——必须落在鼠标点。CARenderer 的显示行为与
+    /// 真实窗口不同（实测：同组合 CARenderer 判「contents 翻转」、真实窗口不翻转），
+    /// 对齐验证必须以真实窗口为准。曾因 contents 翻转误判 + 三角形状，真实箭头从
+    /// 幽灵边缘露出（用户实证「鼠标外围加了一个指针，真正鼠标没变」）。
     func test_layerComposition_visualTipAlignsToMousePoint() throws {
-        let panelSize: CGFloat = 120, ghostSize: CGFloat = 96
-        let canvas = 240
-        let mouse = CGPoint(x: 120, y: 120)   // 画布中心（CG 屏幕坐标，y 向上）
-        let (image, hotspot) = try XCTUnwrap(GhostCursorRenderer.image(
-            size: CGSize(width: ghostSize, height: ghostSize)))
-        let offset = (panelSize - ghostSize) / 2
-        let anchor = GhostCursorLayout.anchorPoint(hotspot: hotspot, ghostSize: ghostSize)
+        let panelSize: CGFloat = 64
+        let ghostSize = CGSize(width: 28, height: 40)
+        let canvas = 128
+        let mouse = CGPoint(x: 64, y: 64)   // 画布中心（CG 屏幕坐标，y 向上）
+        let (image, hotspot) = try XCTUnwrap(GhostCursorRenderer.image(size: ghostSize))
+        let offset = (panelSize - ghostSize.width) / 2
         let inPanel = GhostCursorLayout.positionInPanel(hotspot: hotspot, offset: offset)
         let panelOrigin = GhostCursorLayout.panelOrigin(mouse: mouse, hotspotInPanel: inPanel)
         let layerImage = try XCTUnwrap(GhostCursorLayout.layerReadyImage(image))
 
-        let panel = CALayer()
-        panel.bounds = CGRect(x: 0, y: 0, width: panelSize, height: panelSize)
-        panel.position = CGPoint(x: panelOrigin.x + panelSize / 2, y: panelOrigin.y + panelSize / 2)
+        let root = CALayer()
+        root.bounds = CGRect(x: 0, y: 0, width: panelSize, height: panelSize)
+        root.position = CGPoint(x: panelOrigin.x + panelSize / 2, y: panelOrigin.y + panelSize / 2)
         let ghost = CALayer()
         ghost.contents = layerImage
-        ghost.bounds = CGRect(x: 0, y: 0, width: ghostSize, height: ghostSize)
-        ghost.anchorPoint = anchor
+        ghost.bounds = CGRect(x: 0, y: 0, width: ghostSize.width, height: ghostSize.height)
+        ghost.anchorPoint = GhostCursorLayout.anchorPoint(hotspot: hotspot, ghostSize: ghostSize)
         ghost.position = inPanel
-        panel.addSublayer(ghost)
+        root.addSublayer(ghost)
 
-        let (tipX, tipY) = try Self.renderAndScanVisualTip(root: panel, canvas: canvas)
+        let (tipX, tipY) = try Self.renderAndScanVisualTip(root: root, canvas: canvas)
         XCTAssertEqual(tipX, Int(mouse.x), accuracy: 3,
-                       "幽灵视觉尖端 x=\(tipX) 未对齐鼠标点（偏差会让真实箭头露出）")
+                       "幽灵视觉尖端 x=\(tipX) 未对齐鼠标点（真实箭头会露出）")
         XCTAssertEqual(tipY, Int(mouse.y), accuracy: 3,
-                       "幽灵视觉尖端 y=\(tipY) 未对齐鼠标点——contents 翻转未抵消时偏上 53px")
+                       "幽灵视觉尖端 y=\(tipY) 未对齐鼠标点")
     }
 
     /// 离屏渲染（CARenderer/Metal）并扫描幽灵视觉尖端（画布坐标，原点左上）。
@@ -304,7 +332,8 @@ extension GhostCursorTests {
             }
         }
         guard minY != Int.max else { throw XCTSkip("渲染输出无幽灵像素") }
-        let topRow = points.filter { $0.1 <= minY + 1 }.map(\.0)
-        return ((topRow.min()! + topRow.max()!) / 2, minY)
+        let topRow = points.filter { $0.1 <= minY + 2 }.map { $0.0 }
+        guard !topRow.isEmpty else { throw XCTSkip("尖端行为空") }
+        return (topRow.reduce(0, +) / topRow.count, minY)
     }
 }

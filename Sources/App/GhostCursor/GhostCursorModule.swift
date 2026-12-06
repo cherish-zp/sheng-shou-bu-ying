@@ -24,8 +24,10 @@ final class GhostCursorModule: NSObject, AppModule {
     private var systemCursorHidden = false
     /// 零延迟（滞后 = 真实箭头从头侧露出；见 GhostCursorModel.followFactor）
     private let smoothing = GhostCursorModel.followFactor
-    private let panelSize: CGFloat = 120
-    private let ghostSize: CGFloat = 96
+    /// 幽灵图逻辑尺寸（与系统箭头同比例画布；轮廓放大 1.5×覆盖真实箭头）
+    private let ghostSize = CGSize(width: 28, height: 40)
+    /// 面板 = 幽灵图 + 四周留白（描边/辉光/涟漪）
+    private let panelSize: CGFloat = 64
 
     func perform() {
         if panel?.isVisible == true { stop() } else { start() }
@@ -74,12 +76,12 @@ final class GhostCursorModule: NSObject, AppModule {
         ghostLayer.frame = content.bounds
         content.layer?.addSublayer(ghostLayer)
 
-        let (image, hotspot) = GhostCursorRenderer.image(size: CGSize(width: ghostSize, height: ghostSize))!
+        let (image, hotspot) = GhostCursorRenderer.image(size: ghostSize)!
         let ghost = CALayer()
         // contents 显示位图时垂直翻转：必须挂预翻转图（定标实证，见 GhostCursorLayout）
         ghost.contents = GhostCursorLayout.layerReadyImage(image)
-        ghost.bounds = CGRect(x: 0, y: 0, width: ghostSize, height: ghostSize)
-        let offset = (size - ghostSize) / 2
+        ghost.bounds = CGRect(x: 0, y: 0, width: ghostSize.width, height: ghostSize.height)
+        let offset = (size - ghostSize.width) / 2
         let inPanel = GhostCursorLayout.positionInPanel(hotspot: hotspot, offset: offset)
         ghost.anchorPoint = GhostCursorLayout.anchorPoint(hotspot: hotspot, ghostSize: ghostSize)
         ghost.position = inPanel

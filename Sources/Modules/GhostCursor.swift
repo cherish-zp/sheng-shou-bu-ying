@@ -17,48 +17,48 @@ import CoreGraphics
 /// 其余场景幽灵跟随在真实指针旁。
 public enum GhostCursorModel {
 
-    /// 三角形主体路径（圆角，尖朝左上、主体向右下延伸——参考样式构图）。
-    /// 归一化坐标：size 内边距 12%（辉光描边留白），热点 = 尖端。
-    /// 返回路径按视觉坐标（原点左上、y 向下）定义。
-    public static func trianglePath(in size: CGSize) -> CGPath {
-        let inset = min(size.width, size.height) * 0.12
-        let w = size.width - inset * 2, h = size.height - inset * 2
-        // 三个顶点：尖端（热点）在左上；底边两点构成向右下的直角三角（带圆角）
-        // 竖直左边（tip 与 bottom 同 x）：系统箭头左边缘近似垂直——斜左边会让真实箭头
-        // 的左缘从幽灵体外露出（真机实证「外围多一个指针」）；back 点靠右下形成尾翼
-        let tip = CGPoint(x: inset + w * 0.06, y: inset + h * 0.30)
-        let bottom = CGPoint(x: inset + w * 0.06, y: inset + h * 0.92)
-        let back = CGPoint(x: inset + w * 0.86, y: inset + h * 0.56)
-        let radius = min(w, h) * 0.10
-        // 尖端圆角取小值：可见尖端紧贴热点顶点（主体两角正常圆角）
-        return roundedPath(for: [tip, bottom, back], radii: [radius * 0.3, radius, radius])
+    /// 系统鼠标箭头轮廓（相对热点尖端，视觉坐标 y 向下；macOS 默认指针实测 13.2×21.4pt）：
+    /// 尖 → 左缘下端 → 内凹 → 柄底左 → 柄底右 → 柄右上 → 右翼。
+    /// 幽灵按同一轮廓**放大**绘制——「一个完整的鼠标指针」，方向/结构/覆盖与系统箭头同构
+    /// （用户实证：三角形渲染像播放键▶，方向错、真实箭头露出）。
+    public static let arrowOutline: [CGPoint] = [
+        CGPoint(x: 0.0, y: 0.0),
+        CGPoint(x: 0.6, y: 16.2),
+        CGPoint(x: 4.6, y: 12.9),
+        CGPoint(x: 7.2, y: 21.4),
+        CGPoint(x: 10.4, y: 19.9),
+        CGPoint(x: 8.2, y: 11.4),
+        CGPoint(x: 13.2, y: 9.0),
+    ]
+
+    /// 画布内留白（上/左）：给白描边与辉光留空间；热点 = 箭头尖。
+    public static func inset(in size: CGSize) -> CGPoint {
+        CGPoint(x: size.width * 0.143, y: size.height * 0.10)
     }
 
-    /// 热点（真实指针尖端在位图中的位置，视觉坐标：原点左上、y 向下）。
-    public static func hotspot(in size: CGSize) -> CGPoint {
-        let inset = min(size.width, size.height) * 0.12
-        let w = size.width - inset * 2, h = size.height - inset * 2
-        return CGPoint(x: inset + w * 0.06, y: inset + h * 0.30)
+    /// 箭头轮廓在画布内的缩放（保持系统箭头比例，填满可用区域）。
+    public static func outlineScale(in size: CGSize) -> CGFloat {
+        let ins = inset(in: size)
+        return min((size.width - ins.x * 2) / 13.2, (size.height - ins.y * 2) / 21.4)
     }
 
-    /// 折线圆角化：每顶点处用二次贝塞尔切圆角（三点闭合路径，圆角可逐点指定）。
-    private static func roundedPath(for points: [CGPoint], radii: [CGFloat]) -> CGPath {
+    /// 鼠标指针主体路径：系统箭头 7 点轮廓按画布缩放（视觉坐标，原点左上、y 向下）。
+    /// 直多边形 + 描边 round join（填充尖角锐利——与系统箭头一致）。
+    public static func cursorPath(in size: CGSize) -> CGPath {
+        let ins = inset(in: size)
+        let scale = outlineScale(in: size)
         let path = CGMutablePath()
-        let n = points.count
-        for i in 0..<n {
-            let prev = points[(i - 1 + n) % n], cur = points[i], next = points[(i + 1) % n]
-            let toPrev = CGPoint(x: prev.x - cur.x, y: prev.y - cur.y)
-            let toNext = CGPoint(x: next.x - cur.x, y: next.y - cur.y)
-            let lenPrev = hypot(toPrev.x, toPrev.y), lenNext = hypot(toNext.x, toNext.y)
-            let radius = radii[i % radii.count]
-            let r = min(radius, lenPrev / 2, lenNext / 2)
-            let a = CGPoint(x: cur.x + toPrev.x / lenPrev * r, y: cur.y + toPrev.y / lenPrev * r)
-            let b = CGPoint(x: cur.x + toNext.x / lenNext * r, y: cur.y + toNext.y / lenNext * r)
-            if i == 0 { path.move(to: a) } else { path.addLine(to: a) }
-            path.addQuadCurve(to: b, control: cur)
+        for (index, point) in arrowOutline.enumerated() {
+            let p = CGPoint(x: ins.x + point.x * scale, y: ins.y + point.y * scale)
+            if index == 0 { path.move(to: p) } else { path.addLine(to: p) }
         }
         path.closeSubpath()
         return path
+    }
+
+    /// 热点（箭头尖在位图中的位置，视觉坐标：原点左上、y 向下）。
+    public static func hotspot(in size: CGSize) -> CGPoint {
+        inset(in: size)
     }
 }
 
@@ -108,7 +108,7 @@ public enum GhostCursorRenderer {
         // 几何/热点/位图行序三者由此统一——早期未翻转导致热点与视觉尖端错位 (17,15)pt
         ctx.translateBy(x: 0, y: size.height)
         ctx.scaleBy(x: 1, y: -1)
-        let path = GhostCursorModel.trianglePath(in: size)
+        let path = GhostCursorModel.cursorPath(in: size)
         let hotspot = GhostCursorModel.hotspot(in: size)
 
         // 1) 柔和辉光：以描边路径的 shadow 展开（一次描边同时画出白边与外圈辉光）
@@ -146,7 +146,9 @@ extension GhostCursorRenderer {
             return nil
         }
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        // 视觉尖角 = 最上行幽灵像素的 x 中点（圆角尖端是水平圆弧——最左点会偏左 ~2pt）
+        // 视觉尖角 = 最上行（±2px）幽灵像素的 x 中点。形状修正（箭头 + 180° 预旋转）
+        // 后最上行只剩尖端；此前取「左上角交集」会因辉光在下方左侧的低亮像素拉低 minX
+        // 而把交集滤空（除零崩溃实证）。
         var minY = Int.max
         var points: [(Int, Int)] = []
         for y in 0..<h {
@@ -161,36 +163,42 @@ extension GhostCursorRenderer {
             }
         }
         guard minY != Int.max else { return nil }
-        let topRow = points.filter { $0.1 <= minY + 1 }.map(\.0)
-        let midX = (topRow.min()! + topRow.max()!) / 2
+        let topRow = points.filter { $0.1 <= minY + 2 }.map(\.0)
+        guard !topRow.isEmpty else { return nil }
+        let midX = topRow.reduce(0, +) / topRow.count
         return CGPoint(x: CGFloat(midX) / scale, y: CGFloat(minY) / scale)
     }
 }
 
-/// 叠加层布局（视觉坐标约定，端点全部是「实测标定值」）：
-/// 真机实证（2026-12-06 定标探针，CARenderer 四组合对照）：CALayer.contents 显示位图时
-/// **垂直翻转**——直接挂「视觉正确」的图会让幽灵尖端偏在真实箭头上方 53px（用户所见
-/// 「鼠标外围多了一个指针」）。正确组合 = 图像先预翻转（layerReadyImage）+ 锚点 y 取
-/// 「视觉距顶/尺寸」（非 1−y/尺寸），实测残留偏差 (4,−1)px @2x（辉光扫描精度内）。
+/// 叠加层布局（视觉坐标约定）。
+/// 定标结论修正（2026-12-06 二次实证）：渲染器改为视觉坐标绘制后，输出的图**视觉方向
+/// 已正确**；CALayer.contents 显示**不翻转**——早期「contents 翻转」结论来自旧渲染器
+/// （直接在 CG 位图上画视觉坐标路径，位图本身上下颠倒）。layerReadyImage 因此改为恒等：
+/// 再翻转会把箭头倒置（真机实证：新箭头形状尖朝下、柄朝上）。
 public enum GhostCursorLayout {
 
-    /// 锚点：视觉热点（距图像顶）直接作层内 y（配合 layerReadyImage 的预翻转）。
-    public static func anchorPoint(hotspot: CGPoint, ghostSize: CGFloat) -> CGPoint {
-        CGPoint(x: hotspot.x / ghostSize, y: hotspot.y / ghostSize)
+    /// 坐标系说明（三轮实证归纳）：
+    /// 1. NSView-backed layer 与 CARenderer 的子层几何**都是视觉语义（y 向下、原点左上）**
+    ///    ——AppKit 视图 backing layer 默认 isGeometryFlipped；锚点/位置/面板原点直接用
+    ///    视觉坐标，不做换算。
+    /// 2. `contents` 位图的**显示**相对位图行序只做**垂直镜像**（gcal3 金标准数值
+    ///    实证：180° 预旋转下 y 对齐、x 被镜像到翼尖位置——排除水平镜像）。因此
+    ///    `layerReadyImage` 对「视觉正立图」仅预翻垂直。
+    public static func anchorPoint(hotspot: CGPoint, ghostSize: CGSize) -> CGPoint {
+        CGPoint(x: hotspot.x / ghostSize.width, y: hotspot.y / ghostSize.height)
     }
 
-    /// 热点在面板内的位置（视觉距顶 = 面板 y 直接用）。
+    /// 热点在面板内的位置（视觉坐标：距面板顶/左）。
     public static func positionInPanel(hotspot: CGPoint, offset: CGFloat) -> CGPoint {
         CGPoint(x: hotspot.x + offset, y: hotspot.y + offset)
     }
 
-    /// 面板原点（屏幕坐标 y 向上）：origin = mouse − 热点在面板内的位置。
-    /// 定标实证：两组坐标在此公式下直接相减即对齐（偏差 ≤1px @2x）。
+    /// 面板原点（视觉坐标）：origin = mouse − 热点在面板内的位置。
     public static func panelOrigin(mouse: CGPoint, hotspotInPanel: CGPoint) -> CGPoint {
         CGPoint(x: mouse.x - hotspotInPanel.x, y: mouse.y - hotspotInPanel.y)
     }
 
-    /// 供 CALayer.contents 使用的图像：预翻转（抵消 contents 的垂直翻转显示）。
+    /// 供 CALayer.contents 使用的图像：仅预翻垂直（抵消显示管线的垂直镜像）。
     public static func layerReadyImage(_ image: CGImage) -> CGImage? {
         let w = image.width, h = image.height
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
@@ -230,8 +238,8 @@ public struct GhostRippleSpec {
         return (1 - (clamped - 0.3) / 0.7) * 0.9
     }
 
-    /// 参考样式的默认涟漪（对照 ghost_demo_ripple_badge 复原图）。
-    public static let `default` = GhostRippleSpec(startRadius: 6, endRadius: 26, duration: 0.45)
+    /// 参考样式的默认涟漪（对照 ghost_demo_ripple_badge 复原图；适配 64pt 面板）。
+    public static let `default` = GhostRippleSpec(startRadius: 4, endRadius: 13, duration: 0.45)
 }
 
 public extension GhostCursorModel {
