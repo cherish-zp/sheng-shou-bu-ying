@@ -293,12 +293,15 @@ public extension SkinThemeID {
                     // 星云漩涡环：同色系 conic 连续单向整圈（42s/圈），宽羽化淡环
                     // 给近黑底一片缓慢流动的「星云」——低对比皮肤的第二流动源
                     SkinRing(conicColors: [
-                        NSColor(srgbRed: 0.78, green: 0.10, blue: 0.55, alpha: 1),
-                        NSColor(srgbRed: 0.45, green: 0.18, blue: 0.78, alpha: 1),
-                        NSColor(srgbRed: 0.35, green: 0.25, blue: 0.90, alpha: 1),
-                        NSColor(srgbRed: 0.78, green: 0.10, blue: 0.55, alpha: 1),
-                    ], startAngleDegrees: 210, innerRadius: 0.34, outerRadius: 0.92, alpha: 0.26,
-                       maskStops: [0.0, 0.44, 0.58, 1.0],
+                        // 同色系但提亮（星云发光）：低α环叠在同色背景上必须靠明度差可辨
+                        NSColor(srgbRed: 1.0, green: 0.32, blue: 0.72, alpha: 1),
+                        NSColor(srgbRed: 0.68, green: 0.36, blue: 1.0, alpha: 1),
+                        NSColor(srgbRed: 0.55, green: 0.42, blue: 1.0, alpha: 1),
+                        NSColor(srgbRed: 1.0, green: 0.32, blue: 0.72, alpha: 1),
+                    ], startAngleDegrees: 210, innerRadius: 0.2, outerRadius: 0.55, alpha: 0.34,
+                       // 内孔透空 → 环带（m0=0 会渲成实心盘）；外径 0.55×maxDim 使环带
+                       // （0.42–0.58 半径）完整落在 600×400 级面板画布内
+                       maskStops: [0.18, 0.42, 0.58, 1.0],
                        rotationDegrees: [0, 360], scaleX: [1], scaleY: [1],
                        period: 42, continuous: true),
                 ],
@@ -599,12 +602,14 @@ public extension SkinThemeID {
                 rings: [
                     // 星云漩涡环：靛/紫/品红 conic 连续整圈（40s），宽羽化淡环
                     SkinRing(conicColors: [
-                        NSColor(srgbRed: 0.35, green: 0.25, blue: 0.90, alpha: 1),
-                        NSColor(srgbRed: 0.55, green: 0.40, blue: 0.95, alpha: 1),
-                        NSColor(srgbRed: 0.85, green: 0.30, blue: 0.80, alpha: 1),
-                        NSColor(srgbRed: 0.35, green: 0.25, blue: 0.90, alpha: 1),
-                    ], startAngleDegrees: 40, innerRadius: 0.32, outerRadius: 0.94, alpha: 0.24,
-                       maskStops: [0.0, 0.42, 0.58, 1.0],
+                        // 同色系提亮（星云发光）
+                        NSColor(srgbRed: 0.62, green: 0.46, blue: 1.0, alpha: 1),
+                        NSColor(srgbRed: 0.80, green: 0.56, blue: 1.0, alpha: 1),
+                        NSColor(srgbRed: 1.0, green: 0.45, blue: 0.90, alpha: 1),
+                        NSColor(srgbRed: 0.62, green: 0.46, blue: 1.0, alpha: 1),
+                    ], startAngleDegrees: 40, innerRadius: 0.2, outerRadius: 0.55, alpha: 0.32,
+                       // 内孔透空 → 环带（m0=0 会渲成实心盘：与同色系背景融合不可辨）
+                       maskStops: [0.16, 0.40, 0.58, 1.0],
                        rotationDegrees: [0, 360], scaleX: [1], scaleY: [1],
                        period: 40, continuous: true),
                 ],
