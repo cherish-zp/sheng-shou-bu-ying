@@ -320,16 +320,15 @@ extension GhostCursorTests {
         let mouse = CGPoint(x: 1000, y: 800)
         let ghostSize = CGSize(width: 28, height: 40)
         let panelSize: CGFloat = 64
-        // 图像 visual 热点 (4, 4)（inset）；positionInPanel 转到 parent（y up）坐标
+        // 图像 visual 热点 (4, 4)（inset）；positionInPanel 转到 parent（bottom-left, y up）坐标
         let hotspotInPanel = GhostCursorLayout.positionInPanel(
             hotspot: GhostCursorModel.hotspot(in: ghostSize),
-            offset: (panelSize - ghostSize.width) / 2)
+            ghostSize: ghostSize, panelSize: panelSize)
         let origin = GhostCursorLayout.appKitPanelOrigin(mouse: mouse,
-                                                        hotspotInPanel: hotspotInPanel,
-                                                        panelSize: panelSize)
-        // 热点的 AppKit 全局位置 = origin + (hx, panelSize − hy)（hy 是视觉距顶）
+                                                        hotspotInPanel: hotspotInPanel)
+        // 热点的 AppKit 全局位置 = origin + hotspotInPanel（同系直加）
         let hotspotAppKit = CGPoint(x: origin.x + hotspotInPanel.x,
-                                   y: origin.y + (panelSize - hotspotInPanel.y))
+                                   y: origin.y + hotspotInPanel.y)
         XCTAssertEqual(hotspotAppKit.x, mouse.x, accuracy: 0.01)
         XCTAssertEqual(hotspotAppKit.y, mouse.y, accuracy: 0.01,
                        "热点的 AppKit 位置必须等于鼠标点（y 轴距底换算）")

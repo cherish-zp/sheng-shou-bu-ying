@@ -1,8 +1,9 @@
 import AppKit
 import QuartzCore
 
-/// 幽灵光标运行时：overlay 面板 60Hz 轮询跟随真实指针（NSEvent.mouseLocation，
-/// 无需任何权限），点击时扩散涟漪环；鼠标位于本 App 窗口内时隐藏系统指针
+/// 幽灵光标运行时：overlay 面板跟随真实指针。位置更新走全局鼠标移动事件监听
+/// （NSEvent.addGlobalMonitorForEvents，需辅助功能权限——App 已持有），零滞后；
+/// 低频定时器兜底（监听不可用时）+ 点击涟漪 + App 内隐藏系统指针
 /// （NSCursor.hide/unhide——其他进程的指针不可隐藏，见 GhostCursorModel 头注）。
 /// 纯逻辑（几何/渲染/涟漪/平滑）在 Sources/Modules/GhostCursor.swift。
 final class GhostCursorModule: NSObject, AppModule {
@@ -15,6 +16,8 @@ final class GhostCursorModule: NSObject, AppModule {
     private var panel: NSPanel?
     private let ghostLayer = CALayer()
     private var pollTimer: Timer?
+    /// 全局鼠标移动事件监听（即时跟随，零滞后）。
+    private var mouseMonitor: Any?
     private var lastMouseLocation: NSPoint = .zero
     /// 上次读取到的左键按下时刻（CGEventSource 秒）；变新 = 新点击 → 涟漪。
     private var lastMouseDownAt: Double = -1
@@ -39,13 +42,25 @@ final class GhostCursorModule: NSObject, AppModule {
         lastMouseLocation = NSEvent.mouseLocation
         placePanel(at: lastMouseLocation)
         panel?.orderFrontRegardless()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+        // 全局鼠标移动监听：即时跟随（零滞后——60Hz 轮询在快速移动时落后 10-20pt，
+        // 真实箭头从头侧露出）。需辅助功能权限；不可用时兜底定时器接管。
+        mouseMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+        ) { [weak self] _ in
+            DispatchQueue.main.async { self?.followMouse() }
+        }
+        // 兜底定时器（监听不可用时跟随 + 点击/系统指针维护）；监听可用时仅维护非位置项
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
             self?.poll()
         }
-        SkinDiag.write("GhostCursor start")
+        SkinDiag.write("GhostCursor start monitor=\(mouseMonitor != nil)")
     }
 
     func stop() {
+        if let monitor = mouseMonitor {
+            NSEvent.removeMonitor(monitor)
+            mouseMonitor = nil
+        }
         pollTimer?.invalidate()
         pollTimer = nil
         panel?.orderOut(nil)
@@ -81,8 +96,9 @@ final class GhostCursorModule: NSObject, AppModule {
         // contents 显示位图时垂直翻转：必须挂预翻转图（定标实证，见 GhostCursorLayout）
         ghost.contents = GhostCursorLayout.layerReadyImage(image)
         ghost.bounds = CGRect(x: 0, y: 0, width: ghostSize.width, height: ghostSize.height)
-        let offset = (size - ghostSize.width) / 2
-        let inPanel = GhostCursorLayout.positionInPanel(hotspot: hotspot, offset: offset)
+        let inPanel = GhostCursorLayout.positionInPanel(hotspot: hotspot,
+                                                         ghostSize: ghostSize,
+                                                         panelSize: size)
         ghost.anchorPoint = GhostCursorLayout.anchorPoint(hotspot: hotspot, ghostSize: ghostSize)
         ghost.position = inPanel
         hotspotInPanel = inPanel
@@ -96,11 +112,21 @@ final class GhostCursorModule: NSObject, AppModule {
         // NSEvent.mouseLocation / setFrameOrigin 都是 AppKit 坐标（y 向上）——
         // 热点在面板内是视觉坐标（距顶），必须走 AppKit 换算版
         panel?.setFrameOrigin(GhostCursorLayout.appKitPanelOrigin(
-            mouse: mouse, hotspotInPanel: hotspotInPanel, panelSize: panelSize))
+            mouse: mouse, hotspotInPanel: hotspotInPanel))
     }
 
     // MARK: - 轮询：跟随 + 涟漪 + App 内隐藏系统指针
 
+    /// 即时跟随（全局鼠标移动监听调用）：零滞后更新面板位置。
+    private func followMouse() {
+        guard let panel = panel, panel.isVisible else { return }
+        let target = NSEvent.mouseLocation
+        let ghostPoint = GhostCursorModel.smoothed(lastMouseLocation, toward: target, factor: smoothing)
+        lastMouseLocation = ghostPoint
+        placePanel(at: ghostPoint)
+    }
+
+    /// 兜底轮询：点击涟漪 + App 内系统指针维护（位置更新由 followMouse 负责）。
     private func poll() {
         let target = NSEvent.mouseLocation
 
@@ -119,7 +145,7 @@ final class GhostCursorModule: NSObject, AppModule {
             unhideSystemCursor()
         }
 
-        // 跟随：指数平滑（屏幕坐标原点左下，与面板 frame 一致）
+        // 跟随兜底（监听不可用时）：指数平滑
         let ghostPoint = GhostCursorModel.smoothed(lastMouseLocation, toward: target, factor: smoothing)
         lastMouseLocation = ghostPoint
         if panel?.isVisible == true {

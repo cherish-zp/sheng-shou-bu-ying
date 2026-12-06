@@ -184,16 +184,21 @@ public enum GhostCursorLayout {
     /// 2. `contents` 位图的**显示**相对位图行序只做**垂直镜像**（gcal3 金标准数值
     ///    实证：180° 预旋转下 y 对齐、x 被镜像到翼尖位置——排除水平镜像）。因此
     ///    `layerReadyImage` 对「视觉正立图」仅预翻垂直。
-    /// 非翻转 sublayer（origin bottom-left, y 向上）：anchorPoint 从**底**起算。
-    /// 配合垂直预翻的图像：图像 visual 热点 (hx, hy)（距顶）经垂直翻转后落在
-    /// 距底 hy 处 → anchorPoint = (hx/W, hy/H)。
+    /// 非翻转 sublayer（origin bottom-left, y 向上）：恒等图像的视觉热点 (hx, hy)
+    /// （距图像顶）在该坐标系里距底 = H − hy → anchorPoint.y = (H − hy) / H。
     public static func anchorPoint(hotspot: CGPoint, ghostSize: CGSize) -> CGPoint {
-        CGPoint(x: hotspot.x / ghostSize.width, y: hotspot.y / ghostSize.height)
+        CGPoint(x: hotspot.x / ghostSize.width,
+                y: (ghostSize.height - hotspot.y) / ghostSize.height)
     }
 
-    /// 热点在面板内的位置（视觉坐标：距面板顶/左；配合垂直预翻图像）。
-    public static func positionInPanel(hotspot: CGPoint, offset: CGFloat) -> CGPoint {
-        CGPoint(x: hotspot.x + offset, y: hotspot.y + offset)
+    /// 热点在面板内的位置（parent 坐标系：bottom-left, y 向上）。
+    /// 恒等图像顶在面板 visual (offsetX, offsetY)；热点在图像 visual (hx, hy)；
+    /// parent 坐标系 y（距底）= panelSize − (offsetY + hy)。
+    public static func positionInPanel(hotspot: CGPoint, ghostSize: CGSize,
+                                       panelSize: CGFloat) -> CGPoint {
+        let ox = (panelSize - ghostSize.width) / 2
+        let oy = (panelSize - ghostSize.height) / 2
+        return CGPoint(x: ox + hotspot.x, y: panelSize - oy - hotspot.y)
     }
 
     /// 面板原点（视觉坐标，y 向下）：origin = mouse − 热点在面板内的位置。
@@ -202,28 +207,16 @@ public enum GhostCursorLayout {
     }
 
     /// 面板 frame 原点（**AppKit** 坐标，y 向上、距屏幕底）——运行时 setFrameOrigin 用。
-    /// hotspotInPanel 是视觉坐标（距面板顶 hy）：AppKit 距底 = panelSize − hy。
-    public static func appKitPanelOrigin(mouse: CGPoint, hotspotInPanel: CGPoint,
-                                         panelSize: CGFloat) -> CGPoint {
-        CGPoint(x: mouse.x - hotspotInPanel.x,
-                y: mouse.y - (panelSize - hotspotInPanel.y))
+    /// hotspotInPanel 已是 parent（bottom-left, y 向上）坐标：同系直减即得原点。
+    public static func appKitPanelOrigin(mouse: CGPoint, hotspotInPanel: CGPoint) -> CGPoint {
+        CGPoint(x: mouse.x - hotspotInPanel.x, y: mouse.y - hotspotInPanel.y)
     }
 
-    /// 供 CALayer.contents 使用的图像：**垂直预翻**。
-    /// 真机实证（三轮）：真实窗口显示相对 CARenderer 垂直相反——CARenderer 里正立的
-    /// 箭头在真实屏幕上是倒置的（用户拍屏实证）。垂直预翻后真实屏幕方向正确。
-    /// （CARenderer 与真实窗口的此差异意味着：对齐验证以真实窗口为准。）
+    /// 供 CALayer.contents 使用的图像：恒等。
+    /// 真机实证（用户拍屏）：垂直预翻让箭头在真实屏幕上倒置（尖朝下）——
+    /// 真实窗口的 contents 显示不翻转，恒等即正立。
     public static func layerReadyImage(_ image: CGImage) -> CGImage? {
-        let w = image.width, h = image.height
-        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
-                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            return nil
-        }
-        ctx.translateBy(x: 0, y: CGFloat(h))
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        return ctx.makeImage()
+        image
     }
 }
 
