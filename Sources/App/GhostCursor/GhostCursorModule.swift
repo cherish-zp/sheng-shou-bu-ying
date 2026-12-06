@@ -75,21 +75,21 @@ final class GhostCursorModule: NSObject, AppModule {
 
         let (image, hotspot) = GhostCursorRenderer.image(size: CGSize(width: ghostSize, height: ghostSize))!
         let ghost = CALayer()
-        ghost.contents = image
+        // contents 显示位图时垂直翻转：必须挂预翻转图（定标实证，见 GhostCursorLayout）
+        ghost.contents = GhostCursorLayout.layerReadyImage(image)
         ghost.bounds = CGRect(x: 0, y: 0, width: ghostSize, height: ghostSize)
-        // 锚点 = 图像内的热点（图像 CG 坐标原点左下，与 layer 本地坐标系一致）；
-        // 位置 = 热点落在面板坐标 (hotspot+offset)，面板 frame 据此对齐真实指针
         let offset = (size - ghostSize) / 2
-        ghost.anchorPoint = CGPoint(x: hotspot.x / ghostSize, y: hotspot.y / ghostSize)
-        ghost.position = CGPoint(x: hotspot.x + offset, y: hotspot.y + offset)
-        hotspotInPanel = CGPoint(x: hotspot.x + offset, y: hotspot.y + offset)
+        let inPanel = GhostCursorLayout.positionInPanel(hotspot: hotspot, offset: offset)
+        ghost.anchorPoint = GhostCursorLayout.anchorPoint(hotspot: hotspot, ghostSize: ghostSize)
+        ghost.position = inPanel
+        hotspotInPanel = inPanel
         ghostLayer.addSublayer(ghost)
         self.panel = panel
     }
 
     private func placePanel(at mouse: NSPoint) {
-        panel?.setFrameOrigin(NSPoint(x: mouse.x - hotspotInPanel.x,
-                                      y: mouse.y - hotspotInPanel.y))
+        panel?.setFrameOrigin(GhostCursorLayout.panelOrigin(mouse: mouse,
+                                                           hotspotInPanel: hotspotInPanel))
     }
 
     // MARK: - 轮询：跟随 + 涟漪 + App 内隐藏系统指针

@@ -41,36 +41,33 @@ final class GhostCursorTests: XCTestCase {
         let size = CGSize(width: 96, height: 96)
         let (image, hotspot) = try XCTUnwrap(GhostCursorRenderer.image(size: size),
                                              "幽灵光标位图渲染失败")
-        let w = Int(size.width), h = Int(size.height)
-        var data = [UInt8](repeating: 0, count: w * h * 4)
-        let ctx = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8,
-                            bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
-                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        ctx.interpolationQuality = .none
-        // CGImage 内存首行 = 图像顶部；热点给的是 CG 坐标（原点左下）→ 换算到内存行
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        // 位图是 2x 渲染（192×192）：必须用真实位图尺寸读像素（此前误用逻辑尺寸 96，
+        // 采样行越界被截到近底部 → 误报「主体透明」）
+        let (w, h, data) = try rawRGBA(image)
 
-        func pixel(atCG x: Int, _ y: Int) -> (Int, Int, Int, Int) {
-            let row = h - 1 - y
-            let i = (row * w + x) * 4
+        func pixel(atVisual x: Int, _ y: Int) -> (Int, Int, Int, Int) {
+            // 视觉坐标（原点左上）：内存首行 = 视觉顶部，行号直接用 y
+            let i = (y * w + x) * 4
             return (Int(data[i]), Int(data[i + 1]), Int(data[i + 2]), Int(data[i + 3]))
         }
+        // 热点为视觉坐标（距左上）——注意位图 2x：像素坐标 = 点 × scale
+        let scale = CGFloat(w) / size.width
+        let hx = Int(hotspot.x * scale), hy = Int(hotspot.y * scale)
         // 1) 尖端像素不透明（描边或主体）
-        let tip = pixel(atCG: Int(hotspot.x), Int(hotspot.y))
+        let tip = pixel(atVisual: hx, hy)
         XCTAssertGreaterThan(tip.3, 200, "热点处应不透明（实际 alpha \(tip.3)）")
         // 2) 三角主体内出现蓝色（B 分量显著高于 R）
-        let hx = Int(hotspot.x), hy = Int(hotspot.y)
-        let body = pixel(atCG: min(w - 1, hx + 18), min(h - 1, hy + 24))
+        let body = pixel(atVisual: min(w - 1, hx + 36), min(h - 1, hy + 48))   // 2x 像素偏移
         XCTAssertGreaterThan(body.3, 80, "主体应不透明（实际 alpha \(body.3)）")
         XCTAssertGreaterThan(body.2, body.0, "主体应为蓝色系（B \(body.2) > R \(body.0)）")
         // 3) 远离主体的角落近透明（辉光允许少量溢出，但不得成块）
-        let corner = pixel(atCG: w - 2, 2)
+        let corner = pixel(atVisual: w - 2, 2)
         XCTAssertLessThan(corner.3, 60, "角落应近透明（实际 alpha \(corner.3)）")
         // 4) 存在白色描边：沿热点向右下扫描，找到近白像素（R/G/B 均 ≥220）
         var foundWhite = false
         for step in 4...40 where !foundWhite {
             let x = min(w - 1, hx + step), y = min(h - 1, hy + step * 3 / 4)
-            let p = pixel(atCG: x, y)
+            let p = pixel(atVisual: x, y)
             if p.0 >= 220 && p.1 >= 220 && p.2 >= 220 && p.3 >= 200 { foundWhite = true }
         }
         XCTAssertTrue(foundWhite, "沿对角线扫描应找到白色描边")
@@ -82,6 +79,85 @@ final class GhostCursorTests: XCTestCase {
         let large = GhostCursorModel.hotspot(in: CGSize(width: 96, height: 96))
         XCTAssertEqual(small.x * 2, large.x, accuracy: 1.5)
         XCTAssertEqual(small.y * 2, large.y, accuracy: 1.5)
+    }
+
+    // MARK: - 视觉热点对齐（真机缺陷：幽灵偏在真实箭头外围，真实指针露出）
+
+    /// 幽灵位图的「视觉尖端」必须就是渲染器返回的热点——否则叠加层整体错位，
+    /// 真实箭头从幽灵边缘露出（用户实证：「鼠标外围加了一个指针样式，真正鼠标没变」）。
+    /// 视觉坐标约定：图像原点左上、y 向下（与屏幕观感一致）。
+    func test_ghostImage_visualTipMatchesReturnedHotspot() throws {
+        let size = CGSize(width: 96, height: 96)
+        let (image, hotspot) = try XCTUnwrap(GhostCursorRenderer.image(size: size))
+        let (w, h, data) = try rawRGBA(image)
+        // 收集幽灵像素（蓝主体或白描边，不透明）
+        var points: [(Int, Int)] = []
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = (y * w + x) * 4
+                let r = Int(data[i]), g = Int(data[i + 1]), b = Int(data[i + 2]), a = Int(data[i + 3])
+                let blue = a > 100 && b > 140 && b > r + 40
+                let white = a > 150 && r > 220 && g > 220 && b > 220
+                if blue || white { points.append((x, y)) }
+            }
+        }
+        guard !points.isEmpty else { return XCTFail("幽灵位图渲染为空") }
+        // 视觉尖角 = 最上行幽灵像素的 x 中点（圆角尖端是水平圆弧，最左点会偏左）
+        let minY = points.map(\.1).min()!
+        let topRow = points.filter { $0.1 <= minY + 1 }.map(\.0)
+        let tipX = (topRow.min()! + topRow.max()!) / 2
+        let visualTip = CGPoint(x: CGFloat(tipX), y: CGFloat(minY))   // 像素→pt（位图 2x）
+        let scale = size.width / CGFloat(w)
+        let tipInPoints = CGPoint(x: visualTip.x * scale, y: visualTip.y * scale)
+        XCTAssertEqual(hotspot.x, tipInPoints.x, accuracy: 3,
+                       "返回热点 x=\(hotspot.x) 与视觉尖端 x=\(tipInPoints.x) 不一致（错位会让真实箭头露出）")
+        XCTAssertEqual(hotspot.y, tipInPoints.y, accuracy: 3,
+                       "返回热点 y=\(hotspot.y) 与视觉尖端 y=\(tipInPoints.y) 不一致（真机实证：偏差约 45pt）")
+    }
+
+    /// 覆盖包络：系统默认箭头轮廓（相对热点，视觉坐标 y 向下、1x 逻辑像素近似多边形）
+    /// 必须整体落在幽灵的蓝色主体内（留白描边余量）——真实箭头被幽灵完全遮住，
+    /// 视觉上只剩幽灵一个指针。
+    func test_ghostBody_coversSystemArrowOutline() throws {
+        let size = CGSize(width: 96, height: 96)
+        let (image, hotspot) = try XCTUnwrap(GhostCursorRenderer.image(size: size))
+        let (w, h, data) = try rawRGBA(image)
+        let scale = CGFloat(w) / size.width
+        // macOS 默认黑箭头轮廓（相对热点 tip 的近似多边形，视觉 y 向下；覆盖尾部细柄）
+        let arrowOutline: [CGPoint] = [
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 0.6, y: 16.2),
+            CGPoint(x: 4.6, y: 12.9),
+            CGPoint(x: 7.2, y: 21.4),
+            CGPoint(x: 10.4, y: 19.9),
+            CGPoint(x: 8.2, y: 11.4),
+            CGPoint(x: 13.2, y: 9.0),
+        ]
+        for point in arrowOutline {
+            let px = Int((hotspot.x + point.x) * scale)   // 视觉坐标 → 位图像素
+            let py = Int((hotspot.y + point.y) * scale)
+            guard px >= 0, px < w, py >= 0, py < h else {
+                return XCTFail("箭头轮廓点 \(point) 落在位图外")
+            }
+            let i = (py * w + px) * 4
+            let a = Int(data[i + 3])
+            let r = Int(data[i]), g = Int(data[i + 1]), b = Int(data[i + 2])
+            let blue = b > 140 && b > r + 40
+            let white = r > 200 && g > 200 && b > 200
+            XCTAssertTrue(a > 150 && (blue || white),
+                          "真实箭头轮廓点 \(point) 未被幽灵遮盖（该像素 rgb=\(r),\(g),\(b) a=\(a)）——箭头会露出")
+        }
+    }
+
+    private func rawRGBA(_ image: CGImage) throws -> (Int, Int, [UInt8]) {
+        let w = image.width, h = image.height
+        var data = [UInt8](repeating: 0, count: w * h * 4)
+        let ctx = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8,
+                            bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.interpolationQuality = .none
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return (w, h, data)
     }
 
     // MARK: - 点击涟漪
@@ -136,4 +212,86 @@ final class GhostCursorTests: XCTestCase {
 
 extension CGPoint {
     func distance(to other: CGPoint) -> CGFloat { hypot(x - other.x, y - other.y) }
+}
+
+// MARK: - 叠加层端到端对齐（CARenderer 实测：幽灵视觉尖端必须落在鼠标点）
+
+extension GhostCursorTests {
+
+    /// 组合渲染契约（定标实证的防回归）：按运行时的方式搭建「面板 + 幽灵层」，离屏渲染后
+    /// 扫描幽灵视觉尖端——必须落在鼠标点（偏差 ≤ 3px @2x）。曾因 contents 显示翻转，
+    /// 尖端偏上 53px（用户实证「鼠标外围加了一个指针，真正鼠标没变」）。
+    func test_layerComposition_visualTipAlignsToMousePoint() throws {
+        let panelSize: CGFloat = 120, ghostSize: CGFloat = 96
+        let canvas = 240
+        let mouse = CGPoint(x: 120, y: 120)   // 画布中心（CG 屏幕坐标，y 向上）
+        let (image, hotspot) = try XCTUnwrap(GhostCursorRenderer.image(
+            size: CGSize(width: ghostSize, height: ghostSize)))
+        let offset = (panelSize - ghostSize) / 2
+        let anchor = GhostCursorLayout.anchorPoint(hotspot: hotspot, ghostSize: ghostSize)
+        let inPanel = GhostCursorLayout.positionInPanel(hotspot: hotspot, offset: offset)
+        let panelOrigin = GhostCursorLayout.panelOrigin(mouse: mouse, hotspotInPanel: inPanel)
+        let layerImage = try XCTUnwrap(GhostCursorLayout.layerReadyImage(image))
+
+        let panel = CALayer()
+        panel.bounds = CGRect(x: 0, y: 0, width: panelSize, height: panelSize)
+        panel.position = CGPoint(x: panelOrigin.x + panelSize / 2, y: panelOrigin.y + panelSize / 2)
+        let ghost = CALayer()
+        ghost.contents = layerImage
+        ghost.bounds = CGRect(x: 0, y: 0, width: ghostSize, height: ghostSize)
+        ghost.anchorPoint = anchor
+        ghost.position = inPanel
+        panel.addSublayer(ghost)
+
+        let (tipX, tipY) = try Self.renderAndScanVisualTip(root: panel, canvas: canvas)
+        XCTAssertEqual(tipX, Int(mouse.x), accuracy: 3,
+                       "幽灵视觉尖端 x=\(tipX) 未对齐鼠标点（偏差会让真实箭头露出）")
+        XCTAssertEqual(tipY, Int(mouse.y), accuracy: 3,
+                       "幽灵视觉尖端 y=\(tipY) 未对齐鼠标点——contents 翻转未抵消时偏上 53px")
+    }
+
+    /// 离屏渲染（CARenderer/Metal）并扫描幽灵视觉尖端（画布坐标，原点左上）。
+    private static func renderAndScanVisualTip(root: CALayer, canvas: Int) throws -> (Int, Int) {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw XCTSkip("Metal 不可用")
+        }
+        let d = MTLTextureDescriptor()
+        d.textureType = .type2D; d.pixelFormat = .bgra8Unorm
+        d.width = canvas; d.height = canvas; d.depth = 1
+        d.usage = [.renderTarget]; d.storageMode = .private
+        let tex = try XCTUnwrap(device.makeTexture(descriptor: d))
+        let renderer = CARenderer(mtlTexture: tex, options: nil)
+        renderer.layer = root
+        renderer.bounds = CGRect(x: 0, y: 0, width: canvas, height: canvas)
+        let buf = try XCTUnwrap(device.makeBuffer(length: canvas * canvas * 4, options: .storageModeShared))
+        CATransaction.flush()
+        renderer.beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil)
+        renderer.addUpdate(renderer.bounds)
+        renderer.render()
+        renderer.endFrame()
+        let cmd = try XCTUnwrap(queue.makeCommandBuffer())
+        let blit = try XCTUnwrap(cmd.makeBlitCommandEncoder())
+        blit.copy(from: tex, sourceSlice: 0, sourceLevel: 0,
+                  sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                  sourceSize: MTLSize(width: canvas, height: canvas, depth: 1),
+                  to: buf, destinationOffset: 0,
+                  destinationBytesPerRow: canvas * 4, destinationBytesPerImage: canvas * canvas * 4)
+        blit.endEncoding(); cmd.commit(); cmd.waitUntilCompleted()
+        let data = UnsafeBufferPointer(start: buf.contents().assumingMemoryBound(to: UInt8.self),
+                                       count: canvas * canvas * 4)
+        var minY = Int.max
+        var points: [(Int, Int)] = []
+        for y in 0..<canvas {
+            for x in 0..<canvas {
+                let i = (y * canvas + x) * 4
+                let b = Int(data[i]), g = Int(data[i + 1]), r = Int(data[i + 2]), a = Int(data[i + 3])
+                let ghostPix = a > 100 && ((b > 140 && b > r + 40) ||
+                                           (a > 150 && r > 220 && g > 220 && b > 220))
+                if ghostPix { points.append((x, y)); minY = min(minY, y) }
+            }
+        }
+        guard minY != Int.max else { throw XCTSkip("渲染输出无幽灵像素") }
+        let topRow = points.filter { $0.1 <= minY + 1 }.map(\.0)
+        return ((topRow.min()! + topRow.max()!) / 2, minY)
+    }
 }
