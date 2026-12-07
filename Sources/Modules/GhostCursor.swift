@@ -212,6 +212,19 @@ public enum GhostCursorLayout {
         CGPoint(x: mouse.x - hotspotInPanel.x, y: mouse.y - hotspotInPanel.y)
     }
 
+    /// 热点在面板内的视觉位置（距左、距顶）——CG 空间直移管线用。
+    /// hotspotInPanel 是 parent（bottom-left, y up）；CG 窗口原点语义是「左上角」、
+    /// CGEvent.location 是全局 y 向下：距顶 = panelSize − 距底。
+    public static func hotspotFromTopLeft(hotspotInPanel: CGPoint, panelSize: CGFloat) -> CGPoint {
+        CGPoint(x: hotspotInPanel.x, y: panelSize - hotspotInPanel.y)
+    }
+
+    /// 面板原点（**CG 全局坐标**，y 向下、窗口左上角语义）——CGEventTap 回调线程
+    /// CGSMoveWindow 直移用（绕过主线程/CA 提交；origin + 距左距顶热点 == 鼠标）。
+    public static func cgPanelOrigin(mouseCG: CGPoint, hotspotFromTopLeft: CGPoint) -> CGPoint {
+        CGPoint(x: mouseCG.x - hotspotFromTopLeft.x, y: mouseCG.y - hotspotFromTopLeft.y)
+    }
+
     /// 供 CALayer.contents 使用的图像：恒等。
     /// 真机实证（用户拍屏）：垂直预翻让箭头在真实屏幕上倒置（尖朝下）——
     /// 真实窗口的 contents 显示不翻转，恒等即正立。

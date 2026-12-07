@@ -12,17 +12,32 @@ final class GhostCursorModule: NSObject, AppModule {
     let title = "幽灵光标"
     let defaultHotkey: Hotkey? = nil
 
+    /// CGS 窗口直移（CGSInternal 头文件声明，许可宽松；SLS 别名同 ABI）。
+    /// CGEventTap 回调线程直接调它移动 overlay 面板——绕过主线程排队与 CA 提交，
+    /// 面板与硬件光标在同一事件周期内更新（主线程管线恒定落后 ~24pt，见头注）。
+    private typealias CGSConnectionID = UInt32
+    @_silgen_name("CGSMainConnectionID")
+    private static func CGSMainConnectionID() -> CGSConnectionID
+    @_silgen_name("CGSMoveWindow")
+    private static func CGSMoveWindow(_ cid: CGSConnectionID, _ wid: CGWindowID,
+                                      _ origin: UnsafePointer<CGPoint>) -> CGError
+
     /// overlay 面板（幽灵 + 涟漪共用）。
     private var panel: NSPanel?
     private let ghostLayer = CALayer()
     private var pollTimer: Timer?
     /// 全局鼠标移动事件监听（即时跟随，零滞后）。
     private var mouseMonitor: Any?
+    /// CGEventTap（HID 头插、listen-only）：事件最早回调线程直移面板。
+    private var eventTap: CFMachPort?
+    private var tapRunLoop: Thread?
     private var lastMouseLocation: NSPoint = .zero
     /// 上次读取到的左键按下时刻（CGEventSource 秒）；变新 = 新点击 → 涟漪。
     private var lastMouseDownAt: Double = -1
     /// 幽灵热点在面板内的位置（面板 frame 原点 = 鼠标 − 本值，尖端即对齐真实指针）。
     private var hotspotInPanel = CGPoint.zero
+    /// 热点在面板内距左、距顶（CG 空间直移管线用）。
+    private var hotspotFromTopLeft = CGPoint.zero
     /// 系统指针当前是否被本模块隐藏（幂等 unhide 用）。
     private var systemCursorHidden = false
     /// 零延迟（滞后 = 真实箭头从头侧露出；见 GhostCursorModel.followFactor）
@@ -31,6 +46,8 @@ final class GhostCursorModule: NSObject, AppModule {
     private let ghostSize = CGSize(width: 28, height: 40)
     /// 面板 = 幽灵图 + 四周留白（描边/辉光/涟漪）
     private let panelSize: CGFloat = 64
+    /// 直移管线是否接管了位置更新（接管后主线程路径不再 setFrameOrigin，避免打架）。
+    private var tapActive = false
 
     func perform() {
         if panel?.isVisible == true { stop() } else { start() }
@@ -42,8 +59,9 @@ final class GhostCursorModule: NSObject, AppModule {
         lastMouseLocation = NSEvent.mouseLocation
         placePanel(at: lastMouseLocation)
         panel?.orderFrontRegardless()
-        // 全局鼠标移动监听：即时跟随（零滞后——60Hz 轮询在快速移动时落后 10-20pt，
-        // 真实箭头从头侧露出）。需辅助功能权限；不可用时兜底定时器接管。
+        // 直移管线：CGEventTap 回调线程 CGSMoveWindow（最早时机、绕主线程）。不可用退回监听管线
+        tapActive = installEventTap()
+        // 旧管线：全局鼠标移动监听 + async 主线程（tapActive 时仅作兜底，不再挪面板）
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
         ) { [weak self] _ in
@@ -53,7 +71,7 @@ final class GhostCursorModule: NSObject, AppModule {
         pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
             self?.poll()
         }
-        SkinDiag.write("GhostCursor start monitor=\(mouseMonitor != nil)")
+        SkinDiag.write("GhostCursor start monitor=\(mouseMonitor != nil) tap=\(tapActive)")
     }
 
     func stop() {
@@ -61,6 +79,7 @@ final class GhostCursorModule: NSObject, AppModule {
             NSEvent.removeMonitor(monitor)
             mouseMonitor = nil
         }
+        removeEventTap()
         pollTimer?.invalidate()
         pollTimer = nil
         panel?.orderOut(nil)
@@ -102,6 +121,8 @@ final class GhostCursorModule: NSObject, AppModule {
         ghost.anchorPoint = GhostCursorLayout.anchorPoint(hotspot: hotspot, ghostSize: ghostSize)
         ghost.position = inPanel
         hotspotInPanel = inPanel
+        hotspotFromTopLeft = GhostCursorLayout.hotspotFromTopLeft(hotspotInPanel: inPanel,
+                                                                  panelSize: size)
         ghostLayer.addSublayer(ghost)
         self.panel = panel
 
@@ -115,11 +136,79 @@ final class GhostCursorModule: NSObject, AppModule {
             mouse: mouse, hotspotInPanel: hotspotInPanel))
     }
 
+    // MARK: - CGEventTap 直移管线（回调线程 CGSMoveWindow，绕过主线程）
+
+    /// 安装 HID 头插 listen-only tap；成功返回 true。回调在专用线程 runloop 上跑，
+    /// 直接 CGSMoveWindow 移动面板（不走 NSWindow/主线程，免排队与 CA 提交延迟）。
+    /// C 函数指针闭包不能捕获上下文——wid/热点/连接号打包成对象经 userInfo 传入。
+    private func installEventTap() -> Bool {
+        guard let panel = panel else { return false }
+        let wid = CGWindowID(panel.windowNumber)
+        guard wid != kCGNullWindowID else { return false }
+        let ctx = TapContext(wid: wid,
+                             hotLeft: hotspotFromTopLeft,
+                             cid: Self.CGSMainConnectionID())
+        let mask = CGEventMask((1 << CGEventType.mouseMoved.rawValue)
+                             | (1 << CGEventType.leftMouseDragged.rawValue)
+                             | (1 << CGEventType.rightMouseDragged.rawValue))
+        let callback: CGEventTapCallBack = { _, _, event, userInfo in
+            guard let userInfo else { return Unmanaged.passUnretained(event) }
+            let ctx = Unmanaged<TapContext>.fromOpaque(userInfo).takeUnretainedValue()
+            let p = event.location
+            var origin = GhostCursorLayout.cgPanelOrigin(mouseCG: p,
+                                                         hotspotFromTopLeft: ctx.hotLeft)
+            _ = GhostCursorModule.CGSMoveWindow(ctx.cid, ctx.wid, &origin)
+            return Unmanaged.passUnretained(event)
+        }
+        let tap = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap,
+                                    options: .listenOnly, eventsOfInterest: mask,
+                                    callback: callback,
+                                    userInfo: Unmanaged.passRetained(ctx).toOpaque())
+        guard let tap else {
+            Unmanaged.passRetained(ctx).release()
+            return false
+        }
+        let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
+        let thread = Thread {
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .defaultMode)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            CFRunLoopRun()
+            SkinDiag.write("GhostCursor tap runloop 退出")
+        }
+        thread.name = "ghost-cursor-tap"
+        thread.start()
+        eventTap = tap
+        tapRunLoop = thread
+        return true
+    }
+
+    /// tap 回调上下文（C 函数指针闭包不能捕获，经 userInfo 传递）。
+    private final class TapContext {
+        let wid: CGWindowID
+        let hotLeft: CGPoint
+        let cid: CGSConnectionID
+        init(wid: CGWindowID, hotLeft: CGPoint, cid: CGSConnectionID) {
+            self.wid = wid
+            self.hotLeft = hotLeft
+            self.cid = cid
+        }
+    }
+
+    private func removeEventTap() {
+        if let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
+        eventTap = nil
+        tapRunLoop = nil
+        tapActive = false
+    }
+
     // MARK: - 轮询：跟随 + 涟漪 + App 内隐藏系统指针
 
-    /// 即时跟随（全局鼠标移动监听调用）：零滞后更新面板位置。
+    /// 即时跟随（全局鼠标移动监听调用）。tap 直移管线接管位置后不再挪面板。
     private func followMouse() {
-        guard let panel = panel, panel.isVisible else { return }
+        guard let panel = panel, panel.isVisible, !tapActive else { return }
         let target = NSEvent.mouseLocation
         let ghostPoint = GhostCursorModel.smoothed(lastMouseLocation, toward: target, factor: smoothing)
         lastMouseLocation = ghostPoint
@@ -145,7 +234,8 @@ final class GhostCursorModule: NSObject, AppModule {
             unhideSystemCursor()
         }
 
-        // 跟随兜底（监听不可用时）：指数平滑
+        // 跟随兜底（监听不可用且 tap 直移未接管时）：指数平滑
+        guard !tapActive else { return }
         let ghostPoint = GhostCursorModel.smoothed(lastMouseLocation, toward: target, factor: smoothing)
         lastMouseLocation = ghostPoint
         if panel?.isVisible == true {

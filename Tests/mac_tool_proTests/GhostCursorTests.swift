@@ -336,3 +336,29 @@ extension GhostCursorTests {
         XCTAssertLessThan(origin.y, mouse.y)
     }
 }
+
+// MARK: - CG 空间直移管线（CGEventTap 回调线程 CGSMoveWindow 用，绕过主线程）
+
+extension GhostCursorTests {
+
+    /// hotspotInPanel 是 parent（bottom-left, y up）坐标；CG 窗口原点语义是
+    /// 「左上角」、CGEvent.location 是全局 y 向下——距顶 = panelSize − 距底。
+    func test_hotspotFromTopLeft_convertsBottomLeftToDistanceFromTop() {
+        let fromTop = GhostCursorLayout.hotspotFromTopLeft(hotspotInPanel: CGPoint(x: 22, y: 49),
+                                                           panelSize: 64)
+        XCTAssertEqual(fromTop.x, 22, accuracy: 0.01)
+        XCTAssertEqual(fromTop.y, 15, accuracy: 0.01)
+    }
+
+    /// CG 面板原点：origin + 距左距顶热点 == 鼠标 CG 位置（尖端即对齐真实指针）。
+    func test_cgPanelOrigin_placesHotspotAtMouseCG() {
+        let mouse = CGPoint(x: 2601.36, y: 605.45)
+        let fromTop = CGPoint(x: 22, y: 15)
+        let origin = GhostCursorLayout.cgPanelOrigin(mouseCG: mouse, hotspotFromTopLeft: fromTop)
+        XCTAssertEqual(origin.x + fromTop.x, mouse.x, accuracy: 0.01)
+        XCTAssertEqual(origin.y + fromTop.y, mouse.y, accuracy: 0.01)
+        // 窗口原点是左上角：原点必须在鼠标左上方向
+        XCTAssertLessThan(origin.x, mouse.x)
+        XCTAssertLessThan(origin.y, mouse.y)
+    }
+}
