@@ -1,0 +1,319 @@
+import XCTest
+@testable import mac_tool_proTests
+
+/// 蓝牙电量监控运行时（BluetoothBatteryMonitor）测试：
+/// 轮询启停、提醒触发/静默/回升撤回、阈值变更重建、日志隐私。
+/// 副作用全部用 spy/stub 注入：读取结果可控、定时器可手动触发。
+final class BluetoothBatteryMonitorTests: XCTestCase {
+
+    // MARK: - 测试替身
+
+    private final class ReaderStub: BluetoothBatteryReading {
+        var snapshots: [[BluetoothDeviceBattery]] = []
+        var callCount = 0
+        var onSnapshot: (() -> Void)?
+        func snapshot() -> [BluetoothDeviceBattery] {
+            callCount += 1
+            onSnapshot?()
+            // 每次弹出下一组预设；用尽后重复最后一组
+            if snapshots.count > 1 { return snapshots.removeFirst() }
+            return snapshots.first ?? []
+        }
+    }
+
+    private final class NotifierSpy: BatteryAlertNotifying {
+        var posted: [(identifier: String, title: String, body: String)] = []
+        var withdrawn: [[String]] = []
+        func postAlert(identifier: String, title: String, body: String) {
+            posted.append((identifier, title, body))
+        }
+        func withdrawAlerts(identifiers: [String]) {
+            withdrawn.append(identifiers)
+        }
+    }
+
+    private final class SchedulerStub {
+        var intervals: [Double] = []
+        var fires: [() -> Void] = []
+        var cancelCount = 0
+        func schedule(queue: DispatchQueue, interval: Double, fire: @escaping () -> Void) -> PollSchedulerHandle {
+            intervals.append(interval)
+            fires.append(fire)
+            return Handle { [weak self] in self?.cancelCount += 1 }
+        }
+    }
+
+    private final class Handle: PollSchedulerHandle {
+        private let onCancel: () -> Void
+        private var cancelled = false
+        init(_ onCancel: @escaping () -> Void) { self.onCancel = onCancel }
+        func cancel() {
+            guard !cancelled else { return }
+            cancelled = true
+            onCancel()
+        }
+    }
+
+    private var reader: ReaderStub!
+    private var notifier: NotifierSpy!
+    private var scheduler: SchedulerStub!
+    private var logs: [String]!
+    private var queue: DispatchQueue!
+    private var monitor: BluetoothBatteryMonitor!
+
+    override func setUp() {
+        super.setUp()
+        reader = ReaderStub()
+        notifier = NotifierSpy()
+        scheduler = SchedulerStub()
+        logs = []
+        queue = DispatchQueue(label: "BluetoothBatteryMonitorTests")
+        monitor = BluetoothBatteryMonitor(
+            reader: reader, notifier: notifier, queue: queue,
+            scheduler: { [scheduler = scheduler!] queue, interval, fire in
+                scheduler.schedule(queue: queue, interval: interval, fire: fire)
+            },
+            log: { [weak self] in self?.logs.append($0) })
+    }
+
+    private var airpods: BluetoothDeviceBattery {
+        BluetoothDeviceBattery(id: "08-FF-44-46-69-94", name: "AirPods Max", connected: true,
+                              batteryPercent: 15, parts: [BluetoothBatteryPartKey.single: 15])
+    }
+
+    private func apply(_ state: ReminderSettingsState) {
+        monitor.applySettings(state)
+        monitor.drain()
+    }
+
+    private func poll(times: Int = 1) {
+        for _ in 0..<times {
+            scheduler.fires.last?()
+            monitor.drain()
+        }
+    }
+
+    // MARK: - 启停（性能契约：关闭时零工作）
+
+    /// 提醒关闭：不建定时器、不读蓝牙。
+    func test_disabled_neverPolls() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = false
+        apply(state)
+        XCTAssertTrue(scheduler.intervals.isEmpty, "关闭时不得创建轮询")
+        XCTAssertEqual(reader.callCount, 0, "关闭时不得读取蓝牙")
+    }
+
+    /// 开启：按设置间隔建一次定时器；重复应用相同设置不重建。
+    func test_enabled_createsSingleTimerAndIsIdempotent() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        state.pollIntervalSeconds = 60
+        apply(state)
+        apply(state)
+        XCTAssertEqual(scheduler.intervals, [60], "相同设置重复应用不得重建定时器")
+    }
+
+    /// 开启 → 关闭：取消定时器；此后触发旧回调也不再读蓝牙。
+    func test_disableCancelsTimerAndStopsReading() {
+        var on = ReminderSettingsState()
+        on.batteryAlertsEnabled = true
+        apply(on)
+        let callsAfterEnable = reader.callCount
+        var off = on
+        off.batteryAlertsEnabled = false
+        apply(off)
+        XCTAssertEqual(scheduler.cancelCount, 1, "关闭时取消定时器")
+        scheduler.fires.last?()
+        monitor.drain()
+        XCTAssertEqual(reader.callCount, callsAfterEnable, "关闭后不得再读蓝牙")
+    }
+
+    /// 间隔变更：以新间隔重建定时器。
+    func test_intervalChangeRestartsTimer() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        apply(state)
+        state.pollIntervalSeconds = 120
+        apply(state)
+        XCTAssertEqual(scheduler.intervals, [60, 120])
+        XCTAssertEqual(scheduler.cancelCount, 1)
+    }
+
+    /// 非法间隔（0 / 负 / NaN）回落默认值——绝不排 0 间隔定时器空转。
+    func test_invalidIntervalFallsBackToDefault() {
+        for bad in [0.0, -5, Double.nan, Double.infinity] {
+            XCTAssertEqual(BluetoothBatteryMonitor.effectiveInterval(bad), 60, "间隔 \(bad) 应回落默认 60s")
+        }
+        XCTAssertEqual(BluetoothBatteryMonitor.effectiveInterval(30), 30)
+        XCTAssertEqual(BluetoothBatteryMonitor.effectiveInterval(0.001), 60, "低于下限的间隔同样回落")
+    }
+
+    // MARK: - 提醒触发
+
+    /// 连续两次低于阈值才投递一次通知；标识按设备固定；正文含设备名/电量/阈值。
+    func test_twoConsecutiveLowReadsPostOneAlert() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        state.batteryThreshold = 20
+        apply(state)
+        reader.snapshots = [[airpods]]
+        poll()                       // 开启后尚未读：这是第 1 次
+        poll()                       // 第 2 次 → 触发
+        XCTAssertEqual(notifier.posted.count, 1)
+        let alert = notifier.posted[0]
+        XCTAssertEqual(alert.identifier, "battery-alert-08-FF-44-46-69-94")
+        XCTAssertEqual(alert.title, BatteryAlertNotification.title)
+        XCTAssertTrue(alert.body.contains("AirPods Max"))
+        XCTAssertTrue(alert.body.contains("15%"))
+    }
+
+    /// 已提醒后持续低位不重复投递。
+    func test_staysSilentWhileStillLow() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        apply(state)
+        reader.snapshots = [[airpods]]
+        poll(times: 2)
+        XCTAssertEqual(notifier.posted.count, 1)
+        poll(times: 6)
+        XCTAssertEqual(notifier.posted.count, 1, "已提醒后不得重复打扰")
+    }
+
+    /// 回升越过「阈值 + 滞回」：撤下旧通知；再次连续跌破可重新提醒。
+    func test_recoveryWithdrawsNotificationAndRearms() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        apply(state)
+        reader.snapshots = [[airpods]]
+        poll(times: 2)
+        XCTAssertTrue(notifier.withdrawn.isEmpty, "低位期间不撤通知")
+
+        let charged = BluetoothDeviceBattery(id: airpods.id, name: airpods.name, connected: true,
+                                             batteryPercent: 80)
+        reader.snapshots = [[charged]]
+        poll()
+        XCTAssertEqual(notifier.withdrawn.flatMap { $0 }, ["battery-alert-08-FF-44-46-69-94"],
+                       "回升后撤下旧通知")
+
+        reader.snapshots = [[airpods]]
+        poll()
+        XCTAssertEqual(notifier.posted.count, 1, "重新跌破需再连续两次")
+        poll()
+        XCTAssertEqual(notifier.posted.count, 2, "重新武装后再次提醒")
+    }
+
+    /// 关闭提醒：撤下仍在通知中心的本功能通知。
+    func test_disableWithdrawsDeliveredAlerts() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        apply(state)
+        reader.snapshots = [[airpods]]
+        poll(times: 2)
+        state.batteryAlertsEnabled = false
+        apply(state)
+        XCTAssertTrue(notifier.withdrawn.flatMap { $0 }.contains("battery-alert-08-FF-44-46-69-94"))
+    }
+
+    /// 阈值变更：引擎重建（提醒状态从零计）并撤下旧阈值下的通知。
+    func test_thresholdChangeRebuildsEngine() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        state.batteryThreshold = 20
+        apply(state)
+        reader.snapshots = [[airpods]]
+        poll(times: 2)
+        XCTAssertEqual(notifier.posted.count, 1)
+        XCTAssertTrue(notifier.withdrawn.isEmpty, "仅改阈值之外的通知不动")
+
+        state.batteryThreshold = 10
+        apply(state)
+        XCTAssertEqual(notifier.withdrawn.flatMap { $0 }, ["battery-alert-08-FF-44-46-69-94"],
+                       "阈值变更撤下旧通知")
+        XCTAssertEqual(scheduler.intervals, [60], "只改阈值不重建定时器")
+        poll(times: 2)
+        XCTAssertEqual(notifier.posted.count, 1, "新阈值 10 下 15% 不再触发")
+    }
+
+    /// 电量未知的设备永不投递通知。
+    func test_unknownPercentDeviceNeverNotifies() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        apply(state)
+        let unknown = BluetoothDeviceBattery(id: "AA", name: "键盘", connected: true, batteryPercent: nil)
+        reader.snapshots = [[unknown]]
+        poll(times: 5)
+        XCTAssertTrue(notifier.posted.isEmpty)
+    }
+
+    // MARK: - 真实定时器（生产行为）
+
+    /// 生产调度器：开启后立即触发首次读取（不等一个完整间隔）。
+    func test_realSchedulerFiresImmediatelyAfterEnable() {
+        let firstRead = expectation(description: "首次读取")
+        firstRead.assertForOverFulfill = false
+        let realReader = ReaderStub()
+        realReader.onSnapshot = { firstRead.fulfill() }
+        let realMonitor = BluetoothBatteryMonitor(
+            reader: realReader, notifier: notifier,
+            queue: DispatchQueue(label: "BluetoothBatteryMonitorTests.real"),
+            scheduler: DispatchPollScheduler.schedule,
+            log: { _ in })
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        realMonitor.applySettings(state)
+        wait(for: [firstRead], timeout: 2)
+        var off = state
+        off.batteryAlertsEnabled = false
+        realMonitor.applySettings(off)
+        realMonitor.drain()
+    }
+
+    /// 真实定时器句柄：重复 cancel 不崩（关闭/重启路径可能重复触发）。
+    func test_realSchedulerHandleCancelIsIdempotent() {
+        let queue = DispatchQueue(label: "BluetoothBatteryMonitorTests.cancel")
+        let handle = DispatchPollScheduler.schedule(queue: queue, interval: 60, fire: {})
+        queue.sync {
+            handle.cancel()
+            handle.cancel()
+        }
+    }
+
+    // MARK: - 设置面板数据源 / 隐私
+
+    /// 设置面板取快照：返回读取结果（回调主线程），且不依赖提醒开关。
+    func test_fetchSnapshotReturnsReaderResultOnMainQueue() {
+        let expected = [airpods]
+        reader.snapshots = [expected]
+        let done = expectation(description: "completion")
+        monitor.fetchSnapshot { devices in
+            XCTAssertTrue(Thread.isMainThread, "completion 必须回主线程")
+            XCTAssertEqual(devices, expected)
+            done.fulfill()
+        }
+        monitor.drain()
+        wait(for: [done], timeout: 2)
+    }
+
+    /// 日志隐私：任何日志行都不得包含设备名或设备地址（用户数据不入日志）。
+    func test_logsNeverContainDeviceNameOrAddress() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        apply(state)
+        reader.snapshots = [[airpods]]
+        poll(times: 2)                       // 触发提醒
+        let charged = BluetoothDeviceBattery(id: airpods.id, name: airpods.name, connected: true,
+                                             batteryPercent: 80)
+        reader.snapshots = [[charged]]
+        poll()                               // 回升撤回
+        state.batteryAlertsEnabled = false
+        apply(state)                         // 关闭
+        state.batteryAlertsEnabled = true
+        apply(state)                         // 再开启
+        XCTAssertFalse(logs.isEmpty, "运行时应产生日志（用于验证隐私）")
+        for line in logs {
+            XCTAssertFalse(line.contains("AirPods"), "日志泄漏设备名：\(line)")
+            XCTAssertFalse(line.contains("08-FF"), "日志泄漏设备地址：\(line)")
+        }
+    }
+}

@@ -22,6 +22,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dictationWindowController: DictationWindowController?
     private var launcherPanelController: LauncherPanelController?
     private let gifRecorder = GIFRecorder()
+    /// 蓝牙电量监控：提醒关闭时零开销（applySettings 控制），启动即按持久化设置启停
+    private lazy var bluetoothBatteryMonitor = BluetoothBatteryMonitor(
+        reader: BluetoothBatteryReader(),
+        notifier: SystemBatteryAlertNotifier())
     private let remoteControlServer = RemoteControlServer.shared
     private var eventTapListener: CGEventTapHotkeyListener?
     private var permissionTimer: Timer?
@@ -148,6 +152,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         moduleRegistry.register(portMonitorModule)
 
         clipboardHistoryModule.start()
+
+        // 蓝牙电量提醒：按持久化设置启停（默认关 = 不轮询）；设置面板改动实时生效
+        bluetoothBatteryMonitor.applySettings(ReminderSettingsStore().load())
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(reminderSettingsChanged),
+            name: .reminderSettingsDidChange, object: nil
+        )
 
         // 快捷键面板：功能直达复用全局热键同一动作映射（含启用状态过滤）
         hotkeyPanelModule.functionRunner = { [weak self] id in
@@ -562,7 +573,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self?.handleModuleStateChanged(id: id, isEnabled: isEnabled)
                 }
             )
+            // 提醒面板的设备电量来源：监控模块的后台采集（异步回调回主线程）
+            settingsWindow?.setReminderDeviceProvider { [weak self] completion in
+                self?.bluetoothBatteryMonitor.fetchSnapshot(completion)
+            }
+            // 提醒面板的通知权限交互：系统实现（开启开关时请求授权、拒绝时面板提示）
+            settingsWindow?.setReminderAuthorizer(SystemReminderNotificationAuthorizer())
         }
         settingsWindow?.showAndFocus(category: category)
+    }
+
+    /// 提醒设置变更（面板保存后发出）：重新启停监控
+    @objc private func reminderSettingsChanged() {
+        bluetoothBatteryMonitor.applySettings(ReminderSettingsStore().load())
     }
 }

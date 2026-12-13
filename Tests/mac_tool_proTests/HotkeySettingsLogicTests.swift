@@ -99,7 +99,7 @@ final class HotkeySettingsLogicTests: XCTestCase {
         guard let table = findTableView(in: window.contentView!) else {
             return XCTFail("设置窗口内应有分类列表")
         }
-        XCTAssertEqual(table.numberOfRows, 5, "侧栏应有五个分类（外观 pane 皮肤系统新增）")
+        XCTAssertEqual(table.numberOfRows, 6, "侧栏应有六个分类（提醒 pane 新增）")
         let general = table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTableCellView
         let appearance = table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? NSTableCellView
         let hotkey = table.view(atColumn: 0, row: 2, makeIfNecessary: true) as? NSTableCellView
@@ -120,7 +120,7 @@ final class HotkeySettingsLogicTests: XCTestCase {
         guard let split = window.contentView?.subviews.compactMap({ $0 as? NSSplitView }).first else {
             return XCTFail("设置窗口内应有 NSSplitView")
         }
-        XCTAssertEqual(split.arrangedSubviews.count, 6, "分类栏 + 五个分类面板")
+        XCTAssertEqual(split.arrangedSubviews.count, 7, "分类栏 + 六个分类面板")
         let panes = Array(split.arrangedSubviews.dropFirst())
         XCTAssertFalse(panes[2].isHidden, "选中「快捷键」时其面板应可见")
         XCTAssertTrue(panes[2] is HotkeySettingsPaneView, "index 2 应为快捷键面板")

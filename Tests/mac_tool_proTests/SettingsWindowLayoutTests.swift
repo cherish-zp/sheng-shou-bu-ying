@@ -17,7 +17,7 @@ final class SettingsWindowLayoutTests: XCTestCase {
         guard let split = window.contentView?.subviews.compactMap({ $0 as? NSSplitView }).first else {
             fatalError("设置窗口内应存在 NSSplitView")
         }
-        XCTAssertEqual(split.arrangedSubviews.count, 6, "应有「分类栏 + 通用 + 外观 + 快捷键 + 贴图 + 录屏」六个子视图（外观 pane 皮肤系统新增）")
+        XCTAssertEqual(split.arrangedSubviews.count, 7, "应有「分类栏 + 通用 + 外观 + 快捷键 + 贴图 + 录屏 + 提醒」七个子视图")
         return split
     }
 

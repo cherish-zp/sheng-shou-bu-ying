@@ -1,8 +1,9 @@
 import AVFoundation
 import AppKit
+import UserNotifications
 
 /// 设置窗口：左侧分类栏 + 右侧详情面板（仿系统设置布局）。
-/// 现包含「通用」「外观」「快捷键」「贴图」「录屏」五个分类。
+/// 现包含「通用」「外观」「快捷键」「贴图」「录屏」「提醒」六个分类。
 final class SettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
 
     private var tableView: NSTableView!
@@ -11,10 +12,11 @@ final class SettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSource, N
     private var appearancePane: AppearanceSettingsPaneView!
     private var hotkeyPane: HotkeySettingsPaneView!
     private var recordingPane: RecordingSettingsPaneView!
+    private var reminderPane: ReminderSettingsPaneView!
     private let moduleRegistry: AppModuleRegistry
     private let onModuleStateChanged: (String, Bool) -> Void
 
-    private let sidebarItems = ["通用", "外观", "快捷键", "贴图", "录屏"]
+    private let sidebarItems = ["通用", "外观", "快捷键", "贴图", "录屏", "提醒"]
     private static let cellID = NSUserInterfaceItemIdentifier("settingsSidebarCell")
 
     init(moduleRegistry: AppModuleRegistry, onModuleStateChanged: @escaping (String, Bool) -> Void) {
@@ -94,6 +96,9 @@ final class SettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSource, N
         hotkeyPane = HotkeySettingsPaneView()
         pinPane = PinSettingsPaneView()
         recordingPane = RecordingSettingsPaneView()
+        // 提醒 pane 的设备电量快照由外部接线（运行时模块注入 deviceSnapshotProvider），
+        // 设置窗口本身不依赖蓝牙采集实现
+        reminderPane = ReminderSettingsPaneView()
 
         split.addArrangedSubview(sidebar)
         split.addArrangedSubview(generalPane)
@@ -101,6 +106,7 @@ final class SettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSource, N
         split.addArrangedSubview(hotkeyPane)
         split.addArrangedSubview(pinPane)
         split.addArrangedSubview(recordingPane)
+        split.addArrangedSubview(reminderPane)
         split.setHoldingPriority(NSLayoutConstraint.Priority(260), forSubviewAt: 0)
         sidebar.widthAnchor.constraint(equalToConstant: 180).isActive = true
 
@@ -141,6 +147,17 @@ final class SettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSource, N
         hotkeyPane?.isHidden = index != 2
         pinPane?.isHidden = index != 3
         recordingPane?.isHidden = index != 4
+        reminderPane?.isHidden = index != 5
+    }
+
+    /// 外部接线：提醒面板的设备电量快照来源（AppDelegate 注入 BluetoothBatteryMonitor）。
+    func setReminderDeviceProvider(_ provider: @escaping (@escaping ([BluetoothDeviceBattery]) -> Void) -> Void) {
+        reminderPane?.deviceSnapshotProvider = provider
+    }
+
+    /// 外部接线：提醒面板的通知权限交互（AppDelegate 注入系统实现）。
+    func setReminderAuthorizer(_ authorizer: ReminderNotificationAuthorizing) {
+        reminderPane?.notificationAuthorization = authorizer
     }
 
     // MARK: - NSTableView
@@ -583,5 +600,320 @@ final class RecordingSettingsPaneView: NSView {
     @objc private func frameRateChanged(_ sender: NSSegmentedControl) {
         let rate: RecordingFrameRate = sender.selectedSegment == 1 ? .fps60 : .fps30
         persist { $0.frameRate = rate }
+    }
+}
+
+/// 提醒设置面板：「提醒」选项卡（可扩展其他提醒类型的容器，当前含电量提醒）。
+/// 电量提醒：开关（开启时经注入的授权交互请求系统通知权限）+ 阈值滑杆，更改立即持久化；
+/// 设备电量列表为只读快照，数据经 `deviceSnapshotProvider` 异步注入
+/// （蓝牙采集在后台队列，不阻塞主线程；外部接线由 AppDelegate 完成）。
+/// 设备多时逐台行数封顶（面板无滚动条），其余折叠成一行摘要，防内容溢出面板。
+final class ReminderSettingsPaneView: NSView {
+
+    /// 设备电量快照来源：调用方传入 completion 即回调（completion 保证在主线程）。
+    /// 默认空实现（未接线时设备区显示占位文案）。
+    var deviceSnapshotProvider: (@escaping ([BluetoothDeviceBattery]) -> Void) -> Void = { completion in
+        completion([])
+    }
+
+    /// 设备区最多逐台展示的行数（面板无滚动条；其余折叠成摘要行）。
+    /// 实测依据：8 台已连接 + 长设备名在最小窗口（680×460）下仍不溢出。
+    static let maxVisibleDevices = 5
+    /// 设备名列最大宽度（超出中间截断）。
+    static let maxDeviceNameWidth: CGFloat = 220
+
+    /// 设备行展示模型。
+    struct DeviceRowModel: Equatable {
+        let name: String
+        let battery: String
+        /// 电量 ≤ 阈值（电量未知不算低）。
+        let isLow: Bool
+    }
+
+    /// 设备区展示模型：逐台行 + 折叠摘要。
+    struct DeviceListModel: Equatable {
+        let rows: [DeviceRowModel]
+        let summary: String?
+    }
+
+    /// 从设备快照构建展示模型（纯逻辑，便于单测）：
+    /// 仅已连接设备逐台展示（未连接设备无电量价值，全部折叠进摘要），按名称排序。
+    static func displayRows(from devices: [BluetoothDeviceBattery], threshold: Int) -> DeviceListModel {
+        let connected = devices.filter(\.connected).sorted { $0.name < $1.name }
+        let rows = connected.prefix(maxVisibleDevices).map { device in
+            DeviceRowModel(name: device.name,
+                           battery: device.batteryDisplay,
+                           isLow: device.batteryPercent.map { $0 <= threshold } ?? false)
+        }
+        let remaining = devices.count - rows.count
+        let summary = remaining > 0 ? "另有 \(remaining) 台已配对设备未列出" : nil
+        return DeviceListModel(rows: Array(rows), summary: summary)
+    }
+
+    private let batterySwitch = NSSwitch()
+    private let thresholdSlider: NSSlider
+    private let thresholdValueLabel = NSTextField(labelWithString: "")
+    private var authHintLabel: NSTextField!
+    private var deviceListStack: NSStackView!
+    private var devicePlaceholder: NSTextField!
+    private let store: ReminderSettingsStore
+    /// 通知权限交互（生产由 AppDelegate 注入系统实现；未注入时跳过权限逻辑，测试无 App 上下文也不崩）。
+    var notificationAuthorization: ReminderNotificationAuthorizing?
+    /// 滑杆防抖（对齐 PinSettingsPaneView 的 appearancePersistWorkItem 模式）
+    private var thresholdPersistWorkItem: DispatchWorkItem?
+    /// 设备区刷新定时器：仅面板可见时运行（隐藏即停，性能设计）
+    private var refreshTimer: Timer?
+    /// 最近一次渲染的展示模型（测试断言用）
+    private(set) var visibleDeviceRows: [DeviceRowModel] = []
+    private(set) var summaryText: String?
+
+    init(store: ReminderSettingsStore = ReminderSettingsStore(),
+         notificationAuthorization: ReminderNotificationAuthorizing? = nil) {
+        self.store = store
+        self.notificationAuthorization = notificationAuthorization
+        let clamped = max(10, min(50, store.load().batteryThreshold))
+        thresholdSlider = NSSlider(value: Double(clamped), minValue: 10, maxValue: 50,
+                                   target: nil, action: nil)
+        super.init(frame: .zero)
+        buildUI()
+        syncFromStore()
+    }
+
+    required init?(coder: NSCoder) { fatalError("unsupported") }
+
+    /// 面板显隐由 SettingsWindow.applySelectedCategory 切换——借此启停刷新定时器。
+    override var isHidden: Bool {
+        get { super.isHidden }
+        set {
+            super.isHidden = newValue
+            if newValue {
+                refreshTimer?.invalidate()
+                refreshTimer = nil
+            } else {
+                startRefreshTimer()
+                refreshDevices()
+                showAuthorizationStatusIfNeeded()
+            }
+        }
+    }
+
+    // MARK: - UI 构建
+
+    private func buildUI() {
+        let titleLabel = NSTextField(labelWithString: "提醒")
+        titleLabel.font = .systemFont(ofSize: 20, weight: .semibold)
+        titleLabel.textColor = UITheme.textPrimary
+
+        let hintLabel = NSTextField(labelWithString: "设备电量低于阈值时弹出系统通知。")
+        hintLabel.font = .systemFont(ofSize: 12)
+        hintLabel.textColor = UITheme.textSecondary
+
+        // —— 电量提醒组 ——
+        batterySwitch.controlSize = .regular
+        batterySwitch.target = self
+        batterySwitch.action = #selector(batterySwitchChanged(_:))
+
+        thresholdSlider.target = self
+        thresholdSlider.action = #selector(thresholdChanged(_:))
+        thresholdSlider.widthAnchor.constraint(equalToConstant: 140).isActive = true
+        thresholdValueLabel.font = .systemFont(ofSize: 12)
+        thresholdValueLabel.textColor = UITheme.textSecondary
+
+        let thresholdRow = makeRow(label: "提醒阈值", controls: [thresholdSlider, thresholdValueLabel])
+        let alertStack = NSStackView(views: [makeRow(label: "提醒开关", controls: [batterySwitch]),
+                                             thresholdRow])
+        alertStack.orientation = .vertical
+        alertStack.alignment = .leading
+        alertStack.spacing = 10
+        alertStack.translatesAutoresizingMaskIntoConstraints = false
+        let alertBox = makeGroupBox(title: "电量提醒", content: alertStack)
+
+        let alertHint = NSTextField(labelWithString: "连续两次读数低于阈值才提醒；回升到阈值 +5% 以上后恢复提醒。")
+        alertHint.font = .systemFont(ofSize: 11)
+        alertHint.textColor = UITheme.textSecondary
+
+        // 通知权限提示：默认隐藏，仅在「提醒已开 + 权限未授予」时显示
+        authHintLabel = NSTextField(labelWithString: "系统通知权限未开启，提醒将无法弹出；可关闭后重新打开开关以授权。")
+        authHintLabel.font = .systemFont(ofSize: 11)
+        authHintLabel.textColor = .systemOrange
+        authHintLabel.isHidden = true
+
+        // —— 设备电量组（只读快照） ——
+        deviceListStack = NSStackView(views: [])
+        deviceListStack.orientation = .vertical
+        deviceListStack.alignment = .leading
+        deviceListStack.spacing = 6
+        deviceListStack.translatesAutoresizingMaskIntoConstraints = false
+        devicePlaceholder = NSTextField(labelWithString: "正在读取设备电量…")
+        devicePlaceholder.font = .systemFont(ofSize: 12)
+        devicePlaceholder.textColor = UITheme.textSecondary
+        deviceListStack.addArrangedSubview(devicePlaceholder)
+        let deviceBox = makeGroupBox(title: "设备电量", content: deviceListStack)
+
+        let stack = NSStackView(views: [titleLabel, hintLabel, alertBox, alertHint,
+                                        authHintLabel, deviceBox])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -28),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 24),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -24),
+        ])
+    }
+
+    /// 分组框：与同文件其他 pane 同款（NSBox 需启用内容 Auto Layout 防塌缩）。
+    private func makeGroupBox(title: String, content: NSView) -> NSBox {
+        let box = NSBox()
+        box.title = title
+        box.fillColor = .clear
+        box.borderColor = UITheme.hairline
+        (box.titleCell as? NSTextFieldCell)?.textColor = UITheme.textSecondary
+        box.contentView = content
+        NSLayoutConstraint.activate([
+            box.topAnchor.constraint(equalTo: content.topAnchor, constant: -26),
+            box.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: 12),
+            box.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: -12),
+            box.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: 12),
+        ])
+        return box
+    }
+
+    private func makeRow(label title: String, controls: [NSView]) -> NSView {
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 13)
+        label.textColor = UITheme.textPrimary
+        label.widthAnchor.constraint(equalToConstant: 76).isActive = true
+        let row = NSStackView(views: [label] + controls)
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        return row
+    }
+
+    // MARK: - 状态同步
+
+    private func syncFromStore() {
+        let state = store.load()
+        batterySwitch.state = state.batteryAlertsEnabled ? .on : .off
+        thresholdSlider.integerValue = max(10, min(50, state.batteryThreshold))
+        thresholdValueLabel.stringValue = "\(thresholdSlider.integerValue)%"
+    }
+
+    private func persist(mutate: (inout ReminderSettingsState) -> Void) {
+        var state = store.load()
+        mutate(&state)
+        store.save(state)
+        // 运行时监听此通知重建/停启监控（AppDelegate 接线）
+        NotificationCenter.default.post(name: .reminderSettingsDidChange, object: nil)
+    }
+
+    // MARK: - 动作
+
+    @objc private func batterySwitchChanged(_ sender: NSSwitch) {
+        let on = sender.state == .on
+        persist { $0.batteryAlertsEnabled = on }
+        guard on else { return }
+        // 开关打开时才请求通知权限（Apple 建议：在能解释用途的上下文中请求，
+        // 避免首启即弹）。被拒不回拨开关——面板给出可见提示，通知静默失败不崩溃。
+        notificationAuthorization?.requestAuthorization { [weak self] _ in
+            DispatchQueue.main.async { self?.showAuthorizationStatusIfNeeded() }
+        }
+    }
+
+    /// 滑杆防抖：拖动即时更新数值标签，持久化+全局通知延迟到停止拖动 120ms 后。
+    @objc private func thresholdChanged(_ sender: NSSlider) {
+        thresholdValueLabel.stringValue = "\(sender.integerValue)%"
+        thresholdPersistWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.persist { $0.batteryThreshold = self.thresholdSlider.integerValue }
+        }
+        thresholdPersistWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: item)
+    }
+
+    // MARK: - 通知权限提示
+
+    /// 按当前状态刷新权限提示：仅「提醒已开 + 权限未授予」时显示——否则提醒静默失败、
+    /// 用户无从得知。未注入授权交互（如纯测试环境）时直接隐藏。
+    func showAuthorizationStatusIfNeeded() {
+        guard let authorization = notificationAuthorization,
+              store.load().batteryAlertsEnabled else {
+            authHintLabel.isHidden = true
+            return
+        }
+        authorization.loadStatus { [weak self] status in
+            DispatchQueue.main.async {
+                self?.authHintLabel.isHidden = status == .allowed
+            }
+        }
+    }
+
+    var isAuthorizationHintVisible: Bool {
+        !authHintLabel.isHidden
+    }
+
+    // MARK: - 设备电量快照
+
+    private func startRefreshTimer() {
+        guard refreshTimer == nil else { return }
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            self?.refreshDevices()
+        }
+    }
+
+    private func refreshDevices() {
+        guard window != nil, !isHidden else { return }
+        deviceSnapshotProvider { [weak self] devices in
+            self?.rebuildDeviceRows(devices)
+        }
+    }
+
+    private func rebuildDeviceRows(_ devices: [BluetoothDeviceBattery]) {
+        guard !isHidden else { return }
+        for subview in deviceListStack.arrangedSubviews {
+            deviceListStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+        let model = Self.displayRows(from: devices,
+                                     threshold: max(1, min(99, store.load().batteryThreshold)))
+        visibleDeviceRows = model.rows
+        summaryText = model.summary
+
+        guard !devices.isEmpty else {
+            deviceListStack.addArrangedSubview(devicePlaceholder)
+            // 空列表有两种成因：确实没有配对设备 / 蓝牙权限被拒（IOBluetooth 静默返回空）
+            devicePlaceholder.stringValue = "未发现已配对的蓝牙设备（若已拒绝蓝牙权限，请在「系统设置 → 隐私与安全性 → 蓝牙」中允许圣手捕影）"
+            return
+        }
+        for row in model.rows {
+            let nameLabel = NSTextField(labelWithString: row.name)
+            nameLabel.font = .systemFont(ofSize: 13)
+            nameLabel.textColor = UITheme.textPrimary
+            // 蓝牙设备名最长 248 字节：限宽 + 中间截断，防超长名横向顶出面板
+            nameLabel.lineBreakMode = .byTruncatingMiddle
+            nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            nameLabel.widthAnchor.constraint(
+                lessThanOrEqualToConstant: Self.maxDeviceNameWidth).isActive = true
+            let batteryLabel = NSTextField(labelWithString: row.battery)
+            batteryLabel.font = .systemFont(ofSize: 12)
+            batteryLabel.textColor = row.isLow ? .systemRed : UITheme.textSecondary
+            let rowStack = NSStackView(views: [nameLabel, batteryLabel])
+            rowStack.orientation = .horizontal
+            rowStack.alignment = .centerY
+            rowStack.spacing = 12
+            deviceListStack.addArrangedSubview(rowStack)
+        }
+        if let summary = model.summary {
+            let summaryLabel = NSTextField(labelWithString: summary)
+            summaryLabel.font = .systemFont(ofSize: 11)
+            summaryLabel.textColor = UITheme.textSecondary
+            deviceListStack.addArrangedSubview(summaryLabel)
+        }
     }
 }
