@@ -115,23 +115,23 @@ final class ReminderSettingsPaneTests: XCTestCase {
         return state
     }
 
-    func test_displayRows_connectedFirstSortedByNameWithLowFlag() {
+    /// 全部已配对设备都列出：已连接在前，未连接显示「未连接」，不再折叠成摘要。
+    func test_displayRows_listsAllDevicesConnectedFirst() {
         let devices = [device("鼠标", percent: nil),
                        device("AirPods Max", percent: 15),
                        device("键盘", percent: nil),
                        device("旧鼠标", connected: false)]
         let model = ReminderSettingsPaneView.displayRows(from: devices, settings: settings())
-        XCTAssertEqual(model.rows.map(\.name), ["AirPods Max", "键盘", "鼠标"], "仅已连接设备，按名称排序")
-        XCTAssertEqual(model.summary, "另有 1 台已配对设备未列出（使用默认阈值 20%）", "未连接设备折叠进摘要")
+        XCTAssertEqual(model.rows.map(\.name), ["AirPods Max", "键盘", "鼠标", "旧鼠标"],
+                       "全部列出，已连接在前、按名称排序")
+        XCTAssertNil(model.summary, "不再折叠摘要")
         XCTAssertEqual(model.rows[0].battery, "15%")
         XCTAssertTrue(model.rows[0].isLow, "≤ 阈值标记为低电量")
         XCTAssertFalse(model.rows[1].isLow, "电量未知不算低电量")
+        XCTAssertEqual(model.rows[3].battery, "未连接")
+        XCTAssertFalse(model.rows[3].connected)
+        XCTAssertFalse(model.rows[3].isLow, "未连接不算低电量")
         XCTAssertTrue(model.rows.allSatisfy(\.usesDefaultThreshold), "未单独设置 → 都使用默认阈值")
-
-        // 全部设备都已连接且放得下：无摘要
-        let allConnected = ReminderSettingsPaneView.displayRows(
-            from: [device("甲", percent: 50), device("乙", percent: 60)], settings: settings())
-        XCTAssertNil(allConnected.summary)
     }
 
     func test_displayRows_lowFlagBoundary() {
@@ -141,14 +141,15 @@ final class ReminderSettingsPaneTests: XCTestCase {
         XCTAssertFalse(above.rows[0].isLow)
     }
 
-    /// 面板无滚动条：已连接设备超过上限时截断，其余折叠成一行摘要。
-    func test_displayRows_capsRowsAndSummarizesRest() {
+    /// 设备再多也不截断（面板改为滚动承载）。
+    func test_displayRows_listsEveryDeviceWithoutCap() {
         var devices = (1...7).map { device("在线\($0)") }
         devices += (1...3).map { device("离线\($0)", connected: false) }
         let model = ReminderSettingsPaneView.displayRows(from: devices, settings: settings())
-        XCTAssertEqual(model.rows.count, ReminderSettingsPaneView.maxVisibleDevices)
-        XCTAssertEqual(model.summary, "另有 5 台已配对设备未列出（使用默认阈值 20%）",
-                       "7 台在线截掉 2 台 + 3 台离线")
+        XCTAssertEqual(model.rows.count, 10, "全部列出，不截断")
+        XCTAssertNil(model.summary)
+        XCTAssertTrue(model.rows.prefix(7).allSatisfy(\.connected), "已连接在前")
+        XCTAssertTrue(model.rows.suffix(3).allSatisfy { !$0.connected && $0.battery == "未连接" })
     }
 
     func test_displayRows_emptyAndAllDisconnected() {
@@ -157,8 +158,9 @@ final class ReminderSettingsPaneTests: XCTestCase {
         XCTAssertNil(empty.summary)
         let offline = ReminderSettingsPaneView.displayRows(
             from: [device("旧鼠标", connected: false)], settings: settings())
-        XCTAssertTrue(offline.rows.isEmpty, "未连接设备不单独占行")
-        XCTAssertEqual(offline.summary, "另有 1 台已配对设备未列出（使用默认阈值 20%）")
+        XCTAssertEqual(offline.rows.count, 1, "未连接设备同样列出")
+        XCTAssertEqual(offline.rows[0].battery, "未连接")
+        XCTAssertNil(offline.summary)
     }
 
     /// 单设备阈值：行内生效阈值/是否覆盖/低电量判定都按该设备自己的阈值。
@@ -250,16 +252,21 @@ final class ReminderSettingsPaneTests: XCTestCase {
         host.contentView = pane
         pane.isHidden = false
         spin()
-        XCTAssertEqual(pane.visibleDeviceRows.map(\.name), ["AirPods Max", "BT5.0 Mouse", "HyeKu KB1"])
-        XCTAssertEqual(pane.visibleDeviceRows.map(\.battery), ["15%", "电量未知", "电量未知"])
-        XCTAssertEqual(pane.summaryText, "另有 11 台已配对设备未列出（使用默认阈值 20%）")
+        // 全部 14 台都列出：3 台已连接在前，11 台未连接在后
+        XCTAssertEqual(pane.visibleDeviceRows.count, 14)
+        XCTAssertEqual(pane.visibleDeviceRows.prefix(3).map(\.name), ["AirPods Max", "BT5.0 Mouse", "HyeKu KB1"])
+        XCTAssertEqual(pane.visibleDeviceRows.prefix(3).map(\.battery), ["15%", "电量未知", "电量未知"])
+        XCTAssertTrue(pane.visibleDeviceRows.dropFirst(3).allSatisfy { !$0.connected && $0.battery == "未连接" })
+        XCTAssertNil(pane.summaryText, "不再有折叠摘要")
     }
 
-    /// 回归：设备多时内容不得溢出面板（面板无滚动条，逐台列出会顶出窗口底部）。
-    /// 用 8 台已连接设备的拥挤数据，确保行数上限被真正触发。
-    func test_layout_reminderPaneContentFits_defaultAndMinimumWindowSize() throws {
+    /// 回归：设备多时（本机实测 14 台）内容必然超出面板高度——面板改为纵向滚动承载。
+    /// 断言：全部设备都渲染、纵向可滚动、任何标签不得横向顶出面板。
+    func test_layout_reminderPaneScrollsAndNeverOverflowsHorizontally() throws {
         let crowded = (1...8).map { index in
             device("已连接设备-with-a-rather-long-name-\(index)", connected: true, percent: 45)
+        } + (1...6).map { index in
+            device("未连接设备-with-a-rather-long-name-\(index)", connected: false, percent: nil)
         }
         for size in [NSSize(width: 780, height: 560), NSSize(width: 680, height: 460)] {
             let window = makeSettingsWindow()
@@ -271,14 +278,16 @@ final class ReminderSettingsPaneTests: XCTestCase {
             table.selectRowIndexes(IndexSet(integer: 5), byExtendingSelection: false)
             window.contentView?.layoutSubtreeIfNeeded()
 
-            let stack = try XCTUnwrap(pane.subviews.compactMap { $0 as? NSStackView }.first)
-            XCTAssertLessThanOrEqual(stack.frame.maxY, pane.bounds.maxY + 0.5,
-                                     "[\(size)] 内容不得超出面板上边界")
-            XCTAssertGreaterThanOrEqual(stack.frame.minY, pane.bounds.minY - 0.5,
-                                        "[\(size)] 设备多时内容不得溢出面板底部")
-            XCTAssertLessThanOrEqual(stack.frame.maxX, pane.bounds.maxX + 0.5,
-                                     "[\(size)] 内容不得超出面板右边界")
-            // 逐标签检查：超长设备名/长文案不得顶出面板（横向或纵向）
+            XCTAssertEqual(pane.visibleDeviceRows.count, crowded.count, "全部设备都渲染")
+
+            let scroll = try XCTUnwrap(pane.subviews.compactMap { $0 as? NSScrollView }.first)
+            XCTAssertTrue(scroll.hasVerticalScroller, "纵向可滚动")
+            let document = try XCTUnwrap(scroll.documentView)
+            let stack = try XCTUnwrap(document.subviews.compactMap { $0 as? NSStackView }.first)
+            XCTAssertLessThanOrEqual(stack.frame.maxX, document.bounds.maxX + 0.5,
+                                     "[\(size)] 内容不得超出文档宽度")
+
+            // 逐标签检查：超长设备名/长文案不得横向顶出面板
             var labels: [NSTextField] = []
             func collect(_ view: NSView) {
                 for sub in view.subviews {
@@ -292,10 +301,36 @@ final class ReminderSettingsPaneTests: XCTestCase {
                 let frame = label.convert(label.bounds, to: pane)
                 XCTAssertLessThanOrEqual(frame.maxX, pane.bounds.maxX + 0.5,
                                          "[\(size)] 标签「\(label.stringValue.prefix(20))」超出面板右边界")
-                XCTAssertGreaterThanOrEqual(frame.minY, pane.bounds.minY - 0.5,
-                                            "[\(size)] 标签「\(label.stringValue.prefix(20))」溢出面板底部")
             }
-            XCTAssertEqual(pane.visibleDeviceRows.count, ReminderSettingsPaneView.maxVisibleDevices)
+        }
+    }
+
+    /// 回归：14 台设备时页面读取开关必须位于可视区内（曾放在设备列表底部、被滚动埋没）。
+    func test_layout_pageReadingSwitchStaysVisibleWithManyDevices() throws {
+        let crowded = (1...8).map { device("在线设备-\($0)", connected: true, percent: 45) }
+            + (1...6).map { device("离线设备-\($0)", connected: false) }
+        for size in [NSSize(width: 780, height: 560), NSSize(width: 680, height: 460)] {
+            let window = makeSettingsWindow()
+            window.setContentSize(size)
+            let split = try XCTUnwrap(window.contentView?.subviews.compactMap { $0 as? NSSplitView }.first)
+            let pane = try XCTUnwrap(split.arrangedSubviews[6] as? ReminderSettingsPaneView)
+            pane.deviceSnapshotProvider = { completion in completion(crowded) }
+            let table = try XCTUnwrap(findTableView(in: window.contentView!))
+            table.selectRowIndexes(IndexSet(integer: 5), byExtendingSelection: false)
+            window.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertEqual(pane.visibleDeviceRows.count, 14)
+
+            // 文档已翻转：距顶部距离 = 元素在文档内的 y
+            let document = try XCTUnwrap(pane.subviews.compactMap { $0 as? NSScrollView }.first?.documentView)
+            let inDoc = pane.systemPageSwitch.convert(pane.systemPageSwitch.bounds, to: document)
+            XCTAssertGreaterThanOrEqual(inDoc.minY, -0.5,
+                                        "[\(size)] 页面读取开关不得位于文档顶部之上")
+            XCTAssertLessThanOrEqual(inDoc.maxY, pane.bounds.height,
+                                     "[\(size)] 页面读取开关应在首屏可见（不被设备列表埋没）")
+            // 初始滚动位置在顶部（而非列表末尾）
+            let scroll = try XCTUnwrap(pane.subviews.compactMap { $0 as? NSScrollView }.first)
+            XCTAssertLessThanOrEqual(scroll.contentView.bounds.minY, 0.5,
+                                     "[\(size)] 面板初始应停在顶部")
         }
     }
 

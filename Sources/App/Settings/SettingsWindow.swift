@@ -608,6 +608,11 @@ final class RecordingSettingsPaneView: NSView {
 /// 设备电量列表为只读快照，数据经 `deviceSnapshotProvider` 异步注入
 /// （蓝牙采集在后台队列，不阻塞主线程；外部接线由 AppDelegate 完成）。
 /// 设备多时逐台行数封顶（面板无滚动条），其余折叠成一行摘要，防内容溢出面板。
+/// 提醒设置面板：「提醒」选项卡（可扩展其他提醒类型的容器，当前含电量提醒）。
+/// 电量提醒：开关 + 默认阈值；设备区逐台列出**全部已配对设备**（已连接在前，
+/// 未连接显示「未连接」），每台可单独设置阈值；内容超高时纵向滚动。
+/// 设备数据经 `deviceSnapshotProvider` 异步注入（蓝牙采集在后台队列，不阻塞主线程）。
+/// 「页面读取」为实验性兜底：从系统设置蓝牙页读取第三方 HID 设备电量（默认关闭）。
 final class ReminderSettingsPaneView: NSView {
 
     /// 设备电量快照来源：调用方传入 completion 即回调（completion 保证在主线程）。
@@ -616,11 +621,9 @@ final class ReminderSettingsPaneView: NSView {
         completion([])
     }
 
-    /// 设备区最多逐台展示的行数（面板无滚动条；其余折叠成摘要行）。
-    /// 实测依据：8 台已连接 + 长设备名在最小窗口（680×460）下仍不溢出。
-    static let maxVisibleDevices = 5
-    /// 设备名列最大宽度（超出中间截断）。
-    static let maxDeviceNameWidth: CGFloat = 220
+    /// 实验性：从系统设置蓝牙页读取第三方设备电量。
+    let systemPageSwitch = NSSwitch()
+    private let systemPageStatusLabel = NSTextField(labelWithString: "")
 
     /// 设备行展示模型。
     struct DeviceRowModel: Equatable {
@@ -628,15 +631,16 @@ final class ReminderSettingsPaneView: NSView {
         let id: String
         let name: String
         let battery: String
-        /// 电量 ≤ 该设备阈值（电量未知不算低）。
+        /// 电量 ≤ 该设备阈值（电量未知/未连接不算低）。
         let isLow: Bool
         /// 该设备生效阈值。
         let threshold: Int
         /// 是否使用默认阈值（未单独设置）。
         let usesDefaultThreshold: Bool
+        let connected: Bool
     }
 
-    /// 设备区展示模型：逐台行 + 折叠摘要。
+    /// 设备区展示模型。全部设备都会列出，故 summary 恒为 nil（保留字段便于将来分组提示）。
     struct DeviceListModel: Equatable {
         let rows: [DeviceRowModel]
         let summary: String?
@@ -646,31 +650,30 @@ final class ReminderSettingsPaneView: NSView {
     static let deviceThresholdChoices = Array(stride(from: 10, through: 50, by: 5))
 
     /// 从设备快照构建展示模型（纯逻辑，便于单测）：
-    /// 仅已连接设备逐台展示（未连接设备无电量价值，全部折叠进摘要），按名称排序。
+    /// 列出全部已配对设备——已连接优先，其余按名称排序；未连接设备显示「未连接」。
     /// 每行的低电量判定与显示阈值都取该设备自己的生效阈值（可单独覆盖默认值）。
     static func displayRows(from devices: [BluetoothDeviceBattery],
                             settings: ReminderSettingsState) -> DeviceListModel {
-        let connected = devices.filter(\.connected).sorted { $0.name < $1.name }
-        let rows = connected.prefix(maxVisibleDevices).map { device -> DeviceRowModel in
+        let sorted = devices.sorted { lhs, rhs in
+            if lhs.connected != rhs.connected { return lhs.connected }
+            return lhs.name < rhs.name
+        }
+        let rows = sorted.map { device -> DeviceRowModel in
             let id = BatteryAlertNotification.normalizedDeviceID(device.id)
             let threshold = settings.threshold(for: id)
-            return DeviceRowModel(id: id,
-                                  name: device.name,
-                                  battery: device.batteryDisplay,
-                                  isLow: device.batteryPercent.map { $0 <= threshold } ?? false,
-                                  threshold: threshold,
-                                  usesDefaultThreshold: !settings.hasOverride(for: id))
+            return DeviceRowModel(
+                id: id,
+                name: device.name,
+                battery: device.connected ? device.batteryDisplay : "未连接",
+                isLow: device.connected && (device.batteryPercent.map { $0 <= threshold } ?? false),
+                threshold: threshold,
+                usesDefaultThreshold: !settings.hasOverride(for: id),
+                connected: device.connected)
         }
-        let remaining = devices.count - rows.count
-        let summary = remaining > 0
-            ? "另有 \(remaining) 台已配对设备未列出（使用默认阈值 \(settings.batteryThreshold)%）"
-            : nil
-        return DeviceListModel(rows: Array(rows), summary: summary)
+        return DeviceListModel(rows: rows, summary: nil)
     }
 
     private let batterySwitch = NSSwitch()
-    /// 实验性：从系统设置蓝牙页读取第三方设备电量。
-    let systemPageSwitch = NSSwitch()
     private let thresholdSlider: NSSlider
     private let thresholdValueLabel = NSTextField(labelWithString: "")
     private var authHintLabel: NSTextField!
@@ -758,7 +761,7 @@ final class ReminderSettingsPaneView: NSView {
         authHintLabel.textColor = .systemOrange
         authHintLabel.isHidden = true
 
-        // —— 设备电量组（只读快照） ——
+        // —— 设备电量组（全部设备，可滚动） ——
         deviceListStack = NSStackView(views: [])
         deviceListStack.orientation = .vertical
         deviceListStack.alignment = .leading
@@ -768,40 +771,60 @@ final class ReminderSettingsPaneView: NSView {
         devicePlaceholder.font = .systemFont(ofSize: 12)
         devicePlaceholder.textColor = UITheme.textSecondary
         deviceListStack.addArrangedSubview(devicePlaceholder)
-        let deviceBox = makeGroupBox(title: "设备电量", content: deviceListStack)
 
-        // 说明：第三方 BLE 鼠标/键盘的电量由 macOS 独占读取（系统 UI 走私有 ATT 通道），
-        // 第三方 App 拿不到；开启「页面读取」可从系统设置蓝牙页的显示值兜底。
-        let deviceHint = NSTextField(labelWithString: "第三方蓝牙鼠标/键盘的电量由 macOS 独占读取；可开启下方「页面读取」从系统设置蓝牙页兜底（实验性）。")
-        deviceHint.font = .systemFont(ofSize: 11)
-        deviceHint.textColor = UITheme.textSecondary
-        deviceHint.lineBreakMode = .byWordWrapping
-        deviceHint.maximumNumberOfLines = 2
-
-        // 实验性：系统设置蓝牙页读取（AX 读取 Apple 自己的 UI，不截屏）
-        systemPageSwitch.controlSize = .small
+        // 页面读取（实验性）：放在设备区底部——它只影响第三方设备电量的来源
+        systemPageSwitch.controlSize = .regular
         systemPageSwitch.target = self
         systemPageSwitch.action = #selector(systemPageReadingChanged(_:))
-        let pageRow = makeRow(label: "页面读取", controls: [systemPageSwitch])
-        let pageHint = NSTextField(labelWithString: "开启后会在后台常驻一个系统设置窗口（自动移出屏幕），仅读取文本，不截屏。")
+        systemPageStatusLabel.font = .systemFont(ofSize: 12)
+        let pageRow = makeRow(label: "页面读取", controls: [systemPageSwitch, systemPageStatusLabel])
+        // 说明压缩为一行：最小窗口（680×460）下开关必须留在首屏，否则会被
+        // 设备列表顶出可视区（实测被滚出视野后用户看不到开关状态）。
+        let pageHint = NSTextField(labelWithString: "实验性：从系统设置蓝牙页读取第三方设备电量（会常驻一个移出屏幕的系统设置窗口，仅读文本）。")
         pageHint.font = .systemFont(ofSize: 11)
         pageHint.textColor = UITheme.textSecondary
-        pageHint.lineBreakMode = .byWordWrapping
-        pageHint.maximumNumberOfLines = 2
+        pageHint.lineBreakMode = .byTruncatingTail
+
+        let deviceBox = makeGroupBox(title: "设备电量", content: deviceListStack)
 
         let stack = NSStackView(views: [titleLabel, hintLabel, alertBox, alertHint,
-                                        authHintLabel, deviceBox, deviceHint, pageRow, pageHint])
+                                        authHintLabel, pageRow, pageHint, deviceBox])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+
+        // 设备多时（实测本机 14 台）内容必然超过面板高度：整体放进滚动视图，
+        // 只允许纵向滚动，宽度始终贴合面板（避免横向滚动条）。
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        addSubview(scroll)
+
+        // 文档视图必须 flipped：NSScrollView 对非翻转文档会锚定到底部，
+        // 实测面板一打开就停在设备列表末尾，看不到开关和默认阈值。
+        let document = FlippedDocumentView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = document
+        document.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -28),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 24),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -24),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 28),
+            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -28),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
+            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24),
         ])
     }
 
@@ -840,8 +863,17 @@ final class ReminderSettingsPaneView: NSView {
         let state = store.load()
         batterySwitch.state = state.batteryAlertsEnabled ? .on : .off
         systemPageSwitch.state = state.systemPageBatteryReadingEnabled ? .on : .off
+        updateSystemPageStatusLabel()
         thresholdSlider.integerValue = max(10, min(50, state.batteryThreshold))
         thresholdValueLabel.stringValue = "\(thresholdSlider.integerValue)%"
+    }
+
+    /// 开关旁的文字状态：窗口未激活时 NSSwitch 会渲染成灰色轨道（AppKit 默认），
+    /// 单看开关难以判断，故用明确文案兜底。
+    private func updateSystemPageStatusLabel() {
+        let on = systemPageSwitch.state == .on
+        systemPageStatusLabel.stringValue = on ? "已开启" : "未开启"
+        systemPageStatusLabel.textColor = on ? .controlAccentColor : UITheme.textSecondary
     }
 
     private func persist(mutate: (inout ReminderSettingsState) -> Void) {
@@ -868,6 +900,7 @@ final class ReminderSettingsPaneView: NSView {
     /// 页面读取开关：立即持久化（运行时据此启停 AX 读取与窗口还原）。
     @objc private func systemPageReadingChanged(_ sender: NSSwitch) {
         let on = sender.state == .on
+        updateSystemPageStatusLabel()
         persist { $0.systemPageBatteryReadingEnabled = on }
         refreshDevices()
     }
@@ -879,6 +912,8 @@ final class ReminderSettingsPaneView: NSView {
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.persist { $0.batteryThreshold = self.thresholdSlider.integerValue }
+            // 默认阈值变了：各设备低电量标红需按新阈值重绘
+            self.refreshDevices()
         }
         thresholdPersistWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: item)
@@ -941,27 +976,23 @@ final class ReminderSettingsPaneView: NSView {
         for row in model.rows {
             let nameLabel = NSTextField(labelWithString: row.name)
             nameLabel.font = .systemFont(ofSize: 13)
-            nameLabel.textColor = UITheme.textPrimary
+            nameLabel.textColor = row.connected ? UITheme.textPrimary : UITheme.textSecondary
             // 蓝牙设备名最长 248 字节：限宽 + 中间截断，防超长名横向顶出面板
             nameLabel.lineBreakMode = .byTruncatingMiddle
             nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            nameLabel.widthAnchor.constraint(
-                lessThanOrEqualToConstant: Self.maxDeviceNameWidth).isActive = true
+            nameLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
             let batteryLabel = NSTextField(labelWithString: row.battery)
             batteryLabel.font = .systemFont(ofSize: 12)
-            batteryLabel.textColor = row.isLow ? .systemRed : UITheme.textSecondary
+            batteryLabel.textColor = row.isLow ? .systemRed
+                : (row.connected ? UITheme.textPrimary : UITheme.textSecondary)
+            batteryLabel.widthAnchor.constraint(equalToConstant: 150).isActive = true
+            batteryLabel.alignment = .right
             let thresholdPopup = makeThresholdPopup(row: row, defaultThreshold: settings.batteryThreshold)
             let rowStack = NSStackView(views: [nameLabel, batteryLabel, thresholdPopup])
             rowStack.orientation = .horizontal
             rowStack.alignment = .centerY
             rowStack.spacing = 12
             deviceListStack.addArrangedSubview(rowStack)
-        }
-        if let summary = model.summary {
-            let summaryLabel = NSTextField(labelWithString: summary)
-            summaryLabel.font = .systemFont(ofSize: 11)
-            summaryLabel.textColor = UITheme.textSecondary
-            deviceListStack.addArrangedSubview(summaryLabel)
         }
     }
 
@@ -1009,3 +1040,4 @@ final class ReminderSettingsPaneView: NSView {
         refreshDevices()
     }
 }
+
