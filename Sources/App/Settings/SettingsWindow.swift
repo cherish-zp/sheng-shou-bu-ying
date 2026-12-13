@@ -654,6 +654,16 @@ final class ReminderSettingsPaneView: NSView {
     /// 单设备阈值下拉的可选值（与默认阈值滑杆范围 10…50 对齐，步长 5）。
     static let deviceThresholdChoices = Array(stride(from: 10, through: 50, by: 5))
 
+    /// 检查间隔可选值（秒）：多久读一次设备电量。
+    static let pollIntervalChoices: [(title: String, seconds: Double)] = [
+        ("30 秒", 30), ("1 分钟", 60), ("2 分钟", 120), ("5 分钟", 300), ("10 分钟", 600),
+    ]
+    /// 重复提醒间隔可选值（秒）：0 = 只提醒一次。
+    static let repeatIntervalChoices: [(title: String, seconds: Double)] = [
+        ("只提醒一次", 0), ("每 5 分钟", 300), ("每 15 分钟", 900),
+        ("每 30 分钟", 1800), ("每 1 小时", 3600),
+    ]
+
     /// 从设备快照构建展示模型（纯逻辑，便于单测）：
     /// 列出全部已配对设备——已连接优先，其余按名称排序；未连接设备显示「未连接」。
     /// 每行的低电量判定与显示阈值都取该设备自己的生效阈值（可单独覆盖默认值）。
@@ -691,6 +701,8 @@ final class ReminderSettingsPaneView: NSView {
 
     private let thresholdSlider: NSSlider
     private let thresholdValueLabel = NSTextField(labelWithString: "")
+    private let pollIntervalPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let repeatIntervalPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private var authHintLabel: NSTextField!
     private var deviceListStack: NSStackView!
     private var devicePlaceholder: NSTextField!
@@ -754,7 +766,29 @@ final class ReminderSettingsPaneView: NSView {
         thresholdValueLabel.textColor = UITheme.textSecondary
 
         let thresholdRow = makeRow(label: "默认阈值", controls: [thresholdSlider, thresholdValueLabel])
-        let alertStack = NSStackView(views: [thresholdRow])
+
+        // 检查间隔 / 提醒间隔：两个下拉各占一行
+        pollIntervalPopup.font = .systemFont(ofSize: 12)
+        pollIntervalPopup.target = self
+        pollIntervalPopup.action = #selector(intervalSettingChanged(_:))
+        for choice in Self.pollIntervalChoices {
+            pollIntervalPopup.addItem(withTitle: choice.title)
+            pollIntervalPopup.lastItem?.tag = Int(choice.seconds)
+        }
+        pollIntervalPopup.widthAnchor.constraint(equalToConstant: 110).isActive = true
+
+        repeatIntervalPopup.font = .systemFont(ofSize: 12)
+        repeatIntervalPopup.target = self
+        repeatIntervalPopup.action = #selector(intervalSettingChanged(_:))
+        for choice in Self.repeatIntervalChoices {
+            repeatIntervalPopup.addItem(withTitle: choice.title)
+            repeatIntervalPopup.lastItem?.tag = Int(choice.seconds)
+        }
+        repeatIntervalPopup.widthAnchor.constraint(equalToConstant: 110).isActive = true
+
+        let pollRow = makeRow(label: "检查间隔", controls: [pollIntervalPopup])
+        let repeatRow = makeRow(label: "提醒间隔", controls: [repeatIntervalPopup])
+        let alertStack = NSStackView(views: [thresholdRow, pollRow, repeatRow])
         alertStack.orientation = .vertical
         alertStack.alignment = .leading
         alertStack.spacing = 10
@@ -875,6 +909,8 @@ final class ReminderSettingsPaneView: NSView {
         updateSystemPageStatusLabel()
         thresholdSlider.integerValue = max(10, min(50, state.batteryThreshold))
         thresholdValueLabel.stringValue = "\(thresholdSlider.integerValue)%"
+        pollIntervalPopup.selectItem(withTag: Int(state.pollIntervalSeconds))
+        repeatIntervalPopup.selectItem(withTag: Int(state.alertRepeatIntervalSeconds))
     }
 
     /// 开关旁的文字状态：窗口未激活时 NSSwitch 会渲染成灰色轨道（AppKit 默认），
@@ -916,6 +952,16 @@ final class ReminderSettingsPaneView: NSView {
         updateSystemPageStatusLabel()
         persist { $0.systemPageBatteryReadingEnabled = on }
         refreshDevices()
+    }
+
+    /// 检查间隔 / 提醒间隔下拉：立即持久化（运行时会重建引擎并调整定时器）。
+    @objc private func intervalSettingChanged(_ sender: NSPopUpButton) {
+        let seconds = Double(sender.selectedItem?.tag ?? 0)
+        if sender === pollIntervalPopup {
+            persist { $0.pollIntervalSeconds = seconds }
+        } else {
+            persist { $0.alertRepeatIntervalSeconds = seconds }
+        }
     }
 
     /// 滑杆防抖：拖动即时更新数值标签，持久化+全局通知延迟到停止拖动 120ms 后。

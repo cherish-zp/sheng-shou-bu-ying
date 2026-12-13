@@ -204,7 +204,7 @@ final class ReminderSettingsPaneTests: XCTestCase {
         pane.isHidden = false
         spin()
 
-        let popup = try XCTUnwrap(find(NSPopUpButton.self, in: pane))
+        let popup = try XCTUnwrap(deviceThresholdPopup(in: pane, id: "KB-01"))
         XCTAssertEqual(popup.item(at: 0)?.title, "默认 20%", "首项为默认阈值")
         XCTAssertTrue(popup.item(at: 0)?.tag == 0)
 
@@ -372,7 +372,7 @@ final class ReminderSettingsPaneTests: XCTestCase {
 
         let nameCell = try XCTUnwrap(header("键盘"))
         let batteryCell = try XCTUnwrap(header("50%"))
-        let popup = try XCTUnwrap(find(NSPopUpButton.self, in: pane))
+        let popup = try XCTUnwrap(deviceThresholdPopup(in: pane, id: "KB-01"))
         let toggle = try XCTUnwrap(deviceSwitch(in: pane, id: "KB-01"))
 
         func x(_ view: NSView) -> CGFloat { view.convert(view.bounds, to: pane).minX }
@@ -381,6 +381,56 @@ final class ReminderSettingsPaneTests: XCTestCase {
         XCTAssertEqual(headerBattery.minX, batteryCell.minX, accuracy: 0.5, "电量列未对齐")
         XCTAssertEqual(headerThreshold.minX, x(popup), accuracy: 2.5, "阈值列未对齐")
         XCTAssertEqual(headerAlert.minX, x(toggle), accuracy: 2.5, "提醒列未对齐")
+    }
+
+    // MARK: - 检查/提醒间隔
+
+    /// 检查间隔下拉：选择即持久化。
+    func test_pollIntervalPopupPersists() throws {
+        let pane = ReminderSettingsPaneView(store: store)
+        let popups = allPopUps(in: pane)
+        XCTAssertEqual(popups.count, 2, "无设备时只有检查间隔与提醒间隔两个下拉")
+        let poll = popups[0]
+        let item = try XCTUnwrap(poll.itemArray.first { $0.tag == 300 })
+        poll.select(item)
+        poll.sendAction(poll.action, to: poll.target)
+        XCTAssertEqual(store.load().pollIntervalSeconds, 300)
+    }
+
+    /// 提醒间隔下拉：选择「每 15 分钟」写入 900 秒；默认「只提醒一次」= 0。
+    func test_repeatIntervalPopupPersists() throws {
+        let pane = ReminderSettingsPaneView(store: store)
+        let popups = allPopUps(in: pane)
+        XCTAssertEqual(popups[1].selectedItem?.tag, 0, "默认只提醒一次")
+        let item = try XCTUnwrap(popups[1].itemArray.first { $0.tag == 900 })
+        popups[1].select(item)
+        popups[1].sendAction(popups[1].action, to: popups[1].target)
+        XCTAssertEqual(store.load().alertRepeatIntervalSeconds, 900)
+    }
+
+    /// 打开面板时从持久化设置回填两个下拉。
+    func test_intervalPopupsReflectStoredValues() {
+        var state = ReminderSettingsState()
+        state.pollIntervalSeconds = 120
+        state.alertRepeatIntervalSeconds = 1800
+        store.save(state)
+        let pane = ReminderSettingsPaneView(store: store)
+        let popups = allPopUps(in: pane)
+        XCTAssertEqual(popups[0].selectedItem?.tag, 120)
+        XCTAssertEqual(popups[1].selectedItem?.tag, 1800)
+    }
+
+    /// 按视图顺序收集下拉（无设备时顺序为：检查间隔、提醒间隔）。
+    private func allPopUps(in view: NSView) -> [NSPopUpButton] {
+        var result: [NSPopUpButton] = []
+        func walk(_ v: NSView) {
+            for sub in v.subviews {
+                if let popup = sub as? NSPopUpButton { result.append(popup) }
+                walk(sub)
+            }
+        }
+        walk(view)
+        return result
     }
 
     // MARK: - 通知权限提示
@@ -463,6 +513,15 @@ final class ReminderSettingsPaneTests: XCTestCase {
         let toggle = try XCTUnwrap(deviceSwitch(in: pane, id: "OLD-01"))
         XCTAssertFalse(toggle.isEnabled, "未连接设备不能开启提醒")
         XCTAssertEqual(toggle.state, .off)
+    }
+
+    /// 按 id 找设备行上的阈值下拉（行内控件以归一化设备 id 作为 identifier）。
+    private func deviceThresholdPopup(in view: NSView, id: String) -> NSPopUpButton? {
+        for sub in view.subviews {
+            if let popup = sub as? NSPopUpButton, popup.identifier?.rawValue == id { return popup }
+            if let found = deviceThresholdPopup(in: sub, id: id) { return found }
+        }
+        return nil
     }
 
     /// 按 id 找设备行上的开关（行开关以归一化设备 id 作为 identifier）。

@@ -115,8 +115,11 @@ final class BluetoothBatteryMonitor {
         let wasEnabled = settings.hasAnyEnabledDevice
         let threshold = Self.effectiveThreshold(new.batteryThreshold)
         let overrides = Self.effectiveOverrides(new.perDeviceThresholds)
+        let repeatInterval = max(0, new.alertRepeatIntervalSeconds)
         let thresholdChanged = engine != nil
-            && (engine?.defaultThreshold != threshold || engine?.overridesSnapshot != overrides)
+            && (engine?.defaultThreshold != threshold
+                || engine?.overridesSnapshot != overrides
+                || engine?.alertRepeatInterval != repeatInterval)
         let enabledSetChanged = new.alertEnabledDeviceIDs != settings.alertEnabledDeviceIDs
         settings = new
         // 页面读取是「设备列表的数据来源」，独立于提醒开关：
@@ -136,7 +139,9 @@ final class BluetoothBatteryMonitor {
         if !wasEnabled || thresholdChanged || enabledSetChanged {
             // 阈值/启用集合变化：撤下旧通知并按新配置重建（提醒状态从零计）
             if thresholdChanged || enabledSetChanged { withdrawAllLocked() }
-            engine = BatteryAlertEngine(defaultThreshold: threshold, overrides: overrides)
+            engine = BatteryAlertEngine(defaultThreshold: threshold,
+                                        alertRepeatInterval: repeatInterval,
+                                        overrides: overrides)
             if !wasEnabled { log("BatteryMonitor: started") }
         }
 
@@ -193,7 +198,7 @@ final class BluetoothBatteryMonitor {
         let devices = reader.snapshot()
         // 只评估该设备已开启提醒的项；未开启设备的引擎状态会被自动清空
         let monitored = devices.filter { settings.isAlertEnabled(for: $0.id) }
-        let triggers = current.evaluate(devices: monitored)
+        let triggers = current.evaluate(devices: monitored, now: Date())
         engine = current
 
         for trigger in triggers {

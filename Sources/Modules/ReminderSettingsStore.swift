@@ -28,7 +28,10 @@ public struct ReminderSettingsState: Codable, Equatable {
     /// 实验性：从系统设置蓝牙页读取第三方 HID 设备电量（macOS 未向第三方 App 开放该数据，
     /// 只能读 Apple 自己 UI 上的显示值）。默认关闭——开启后会在后台常驻一个系统设置窗口。
     public var systemPageBatteryReadingEnabled: Bool = false
+    /// 检查间隔（秒）：多久读一次设备电量。默认 60 秒。
     public var pollIntervalSeconds: Double = 60
+    /// 重复提醒间隔（秒）：0 = 只提醒一次（默认）；>0 = 持续低电量时每隔该时长再提醒。
+    public var alertRepeatIntervalSeconds: Double = 0
 
     public init() {}
 
@@ -76,7 +79,7 @@ public struct ReminderSettingsState: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case alertEnabledDeviceIDs, batteryThreshold, perDeviceThresholds,
-             systemPageBatteryReadingEnabled, pollIntervalSeconds
+             systemPageBatteryReadingEnabled, pollIntervalSeconds, alertRepeatIntervalSeconds
         /// 旧版全局开关：仅用于解码兼容（升级后按「每设备开关」语义，默认全关）。
         case batteryAlertsEnabled
     }
@@ -89,6 +92,7 @@ public struct ReminderSettingsState: Codable, Equatable {
         try container.encode(perDeviceThresholds, forKey: .perDeviceThresholds)
         try container.encode(systemPageBatteryReadingEnabled, forKey: .systemPageBatteryReadingEnabled)
         try container.encode(pollIntervalSeconds, forKey: .pollIntervalSeconds)
+        try container.encode(alertRepeatIntervalSeconds, forKey: .alertRepeatIntervalSeconds)
     }
 
     /// 手写解码：旧存档没有 `perDeviceThresholds`/`systemPageBatteryReadingEnabled`（新增字段），
@@ -109,6 +113,9 @@ public struct ReminderSettingsState: Codable, Equatable {
             ?? defaults.systemPageBatteryReadingEnabled
         pollIntervalSeconds = (try? container.decodeIfPresent(Double.self, forKey: .pollIntervalSeconds))
             ?? defaults.pollIntervalSeconds
+        alertRepeatIntervalSeconds =
+            (try? container.decodeIfPresent(Double.self, forKey: .alertRepeatIntervalSeconds))
+            ?? defaults.alertRepeatIntervalSeconds
     }
 }
 

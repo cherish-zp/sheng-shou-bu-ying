@@ -106,6 +106,54 @@ final class BatteryAlertEngineTests: XCTestCase {
         XCTAssertEqual(engine.evaluate(devices: [device(percent: 10)]).count, 1)
     }
 
+    // MARK: - 重复提醒间隔
+
+    /// 默认 0 = 只提醒一次（持续低位不再打扰）。
+    func test_repeatIntervalZeroAlertsOnce() {
+        var engine = BatteryAlertEngine(defaultThreshold: 20)
+        let t0 = Date()
+        let d = device(percent: 10)
+        _ = engine.evaluate(devices: [d], now: t0)
+        XCTAssertEqual(engine.evaluate(devices: [d], now: t0).count, 1)
+        for minutes in 1...60 {
+            XCTAssertEqual(engine.evaluate(devices: [d],
+                                           now: t0.addingTimeInterval(Double(minutes) * 60)).count, 0)
+        }
+    }
+
+    /// 设置重复间隔后：到点再次提醒，未到点不打扰。
+    func test_repeatIntervalRealertsAfterInterval() {
+        var engine = BatteryAlertEngine(defaultThreshold: 20, alertRepeatInterval: 300)
+        let t0 = Date()
+        let d = device(percent: 10)
+        _ = engine.evaluate(devices: [d], now: t0)                 // streak=1
+        XCTAssertEqual(engine.evaluate(devices: [d], now: t0.addingTimeInterval(1)).count, 1,
+                       "首次触发")
+        XCTAssertEqual(engine.evaluate(devices: [d], now: t0.addingTimeInterval(100)).count, 0,
+                       "未到重复间隔")
+        XCTAssertEqual(engine.evaluate(devices: [d], now: t0.addingTimeInterval(302)).count, 1,
+                       "到达间隔再次提醒")
+        XCTAssertEqual(engine.evaluate(devices: [d], now: t0.addingTimeInterval(400)).count, 0)
+        XCTAssertEqual(engine.evaluate(devices: [d], now: t0.addingTimeInterval(610)).count, 1,
+                       "之后每 5 分钟一次")
+    }
+
+    /// 回升越线后重新武装：再次跌破需重新连续计数，并重新开始重复计时。
+    func test_repeatIntervalRearmsAfterRecovery() {
+        var engine = BatteryAlertEngine(defaultThreshold: 20, alertRepeatInterval: 300)
+        let t0 = Date()
+        let low = device(percent: 10)
+        let charged = device(percent: 80)
+        _ = engine.evaluate(devices: [low], now: t0)
+        _ = engine.evaluate(devices: [low], now: t0.addingTimeInterval(1))     // 触发
+        _ = engine.evaluate(devices: [charged], now: t0.addingTimeInterval(200)) // 回升重置
+        _ = engine.evaluate(devices: [low], now: t0.addingTimeInterval(400))   // streak=1
+        XCTAssertEqual(engine.evaluate(devices: [low], now: t0.addingTimeInterval(401)).count, 1,
+                       "回升后重新连续两次才提醒")
+        XCTAssertEqual(engine.evaluate(devices: [low], now: t0.addingTimeInterval(500)).count, 0,
+                       "重复计时从新提醒时刻重新开始")
+    }
+
     // MARK: - 单设备阈值
 
     /// 单设备阈值覆盖默认值：30% 的鼠标在 25% 不提醒，20% 的设备在 25% 会提醒。
@@ -196,6 +244,7 @@ final class ReminderSettingsStoreTests: XCTestCase {
         state.batteryThreshold = 30
         state.perDeviceThresholds = ["AA-BB-CC": 45]
         state.pollIntervalSeconds = 120
+        state.alertRepeatIntervalSeconds = 900
         store.save(state)
         XCTAssertEqual(store.load(), state)
     }
