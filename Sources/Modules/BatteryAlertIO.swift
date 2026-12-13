@@ -9,6 +9,20 @@ public protocol BluetoothBatteryReading: AnyObject {
     func snapshot() -> [BluetoothDeviceBattery]
 }
 
+/// 可挂载「系统设置蓝牙页电量」兜底来源的读取器（实验性通道）。
+public protocol BluetoothPageBatteryProviding: AnyObject {
+    /// 设备名 → 电量；nil 表示关闭（零开销）。
+    var pageBatteryProvider: (() -> [String: Int])? { get set }
+}
+
+/// 系统设置蓝牙页读取器（App 层 AX 实现；单测用桩）。
+public protocol BluetoothPageBatteryReading: AnyObject {
+    /// 读取页面上的「设备名 → 电量」。阻塞调用，需在后台队列。
+    func readBatteries() -> [String: Int]
+    /// 还原窗口位置 / 释放资源（功能关闭或 App 退出时）。
+    func stop()
+}
+
 /// 低电量通知投递。
 public protocol BatteryAlertNotifying: AnyObject {
     /// 投递通知（同标识已存在时由系统替换）。

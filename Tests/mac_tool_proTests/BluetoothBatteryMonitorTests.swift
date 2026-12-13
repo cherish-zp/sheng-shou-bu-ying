@@ -8,17 +8,30 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
 
     // MARK: - 测试替身
 
-    private final class ReaderStub: BluetoothBatteryReading {
+    private final class ReaderStub: BluetoothBatteryReading, BluetoothPageBatteryProviding {
         var snapshots: [[BluetoothDeviceBattery]] = []
         var callCount = 0
         var onSnapshot: (() -> Void)?
+        /// 页面读取兜底（与生产读取器同语义：只补未知电量）
+        var pageBatteryProvider: (() -> [String: Int])?
         func snapshot() -> [BluetoothDeviceBattery] {
             callCount += 1
             onSnapshot?()
             // 每次弹出下一组预设；用尽后重复最后一组
-            if snapshots.count > 1 { return snapshots.removeFirst() }
-            return snapshots.first ?? []
+            var result = snapshots.count > 1 ? snapshots.removeFirst() : (snapshots.first ?? [])
+            if let provider = pageBatteryProvider {
+                result = BluetoothPageBatteryParsing.apply(pageBatteries: provider(), to: result)
+            }
+            return result
         }
+    }
+
+    private final class PageReaderStub: BluetoothPageBatteryReading {
+        var values: [String: Int] = [:]
+        var readCount = 0
+        var stopCount = 0
+        func readBatteries() -> [String: Int] { readCount += 1; return values }
+        func stop() { stopCount += 1 }
     }
 
     private final class NotifierSpy: BatteryAlertNotifying {
@@ -60,6 +73,8 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     private var logs: [String]!
     private var queue: DispatchQueue!
     private var monitor: BluetoothBatteryMonitor!
+    private var pageReader: PageReaderStub!
+    private var pageReaderFactoryCalls = 0
 
     override func setUp() {
         super.setUp()
@@ -68,12 +83,18 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
         scheduler = SchedulerStub()
         logs = []
         queue = DispatchQueue(label: "BluetoothBatteryMonitorTests")
+        pageReader = PageReaderStub()
+        pageReaderFactoryCalls = 0
         monitor = BluetoothBatteryMonitor(
             reader: reader, notifier: notifier, queue: queue,
             scheduler: { [scheduler = scheduler!] queue, interval, fire in
                 scheduler.schedule(queue: queue, interval: interval, fire: fire)
             },
-            log: { [weak self] in self?.logs.append($0) })
+            log: { [weak self] in self?.logs.append($0) },
+            pageReaderFactory: { [weak self] in
+                self?.pageReaderFactoryCalls += 1
+                return self?.pageReader
+            })
     }
 
     private var airpods: BluetoothDeviceBattery {
@@ -312,6 +333,76 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
         XCTAssertEqual(notifier.withdrawn.flatMap { $0 }, ["battery-alert-AA-BB"],
                        "单设备阈值变化撤下旧通知")
         XCTAssertEqual(scheduler.intervals, [60], "只改阈值不重建定时器")
+    }
+
+    // MARK: - 系统设置蓝牙页读取（实验性）
+
+    /// 默认关闭：不创建页面读取器（零开销）。
+    func test_pageReadingDisabledByDefault_neverCreatesReader() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        apply(state)
+        XCTAssertEqual(pageReaderFactoryCalls, 0)
+        XCTAssertNil(reader.pageBatteryProvider)
+    }
+
+    /// 开启：创建一次并挂上兜底来源；页面值能让「电量未知」的设备触发提醒。
+    func test_pageReadingEnabledSuppliesBatteryForUnknownDevice() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        state.batteryThreshold = 20
+        state.systemPageBatteryReadingEnabled = true
+        pageReader.values = ["HyeKu KB1": 15]
+        apply(state)
+        XCTAssertEqual(pageReaderFactoryCalls, 1)
+        XCTAssertNotNil(reader.pageBatteryProvider, "provider 已挂上")
+
+        let unknown = BluetoothDeviceBattery(id: "KB-01", name: "HyeKu KB1",
+                                             connected: true, batteryPercent: nil)
+        reader.snapshots = [[unknown]]
+        poll(times: 2)
+        XCTAssertGreaterThanOrEqual(pageReader.readCount, 1, "读取了系统页面")
+        XCTAssertEqual(notifier.posted.count, 1, "页面电量 15% 触发低电量提醒")
+        XCTAssertTrue(notifier.posted[0].body.contains("15%"))
+    }
+
+    /// 重复应用相同设置不重复创建；关闭时摘除来源并还原窗口（stop 一次）。
+    func test_pageReadingToggleCreatesOnceAndRestoresOnDisable() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        state.systemPageBatteryReadingEnabled = true
+        apply(state)
+        apply(state)
+        XCTAssertEqual(pageReaderFactoryCalls, 1, "相同设置不重复创建")
+
+        state.systemPageBatteryReadingEnabled = false
+        apply(state)
+        XCTAssertEqual(pageReader.stopCount, 1, "关闭时还原窗口位置")
+        XCTAssertNil(reader.pageBatteryProvider)
+    }
+
+    /// 关闭提醒：同时结束页面读取会话。
+    func test_disablingAlertsRestoresPageWindow() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        state.systemPageBatteryReadingEnabled = true
+        apply(state)
+        var off = state
+        off.batteryAlertsEnabled = false
+        apply(off)
+        XCTAssertEqual(pageReader.stopCount, 1)
+        XCTAssertNil(reader.pageBatteryProvider)
+    }
+
+    /// App 退出（stop）：结束页面读取会话。
+    func test_monitorStopRestoresPageWindow() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        state.systemPageBatteryReadingEnabled = true
+        apply(state)
+        monitor.stop()
+        monitor.drain()
+        XCTAssertEqual(pageReader.stopCount, 1)
     }
 
     // MARK: - 设置面板数据源 / 隐私

@@ -23,6 +23,9 @@ public struct ReminderSettingsState: Codable, Equatable {
     public var batteryThreshold: Int = 20
     /// 单设备阈值覆盖：归一化设备 id → 阈值。
     public var perDeviceThresholds: [String: Int] = [:]
+    /// 实验性：从系统设置蓝牙页读取第三方 HID 设备电量（macOS 未向第三方 App 开放该数据，
+    /// 只能读 Apple 自己 UI 上的显示值）。默认关闭——开启后会在后台常驻一个系统设置窗口。
+    public var systemPageBatteryReadingEnabled: Bool = false
     public var pollIntervalSeconds: Double = 60
 
     public init() {}
@@ -52,11 +55,12 @@ public struct ReminderSettingsState: Codable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case batteryAlertsEnabled, batteryThreshold, perDeviceThresholds, pollIntervalSeconds
+        case batteryAlertsEnabled, batteryThreshold, perDeviceThresholds,
+             systemPageBatteryReadingEnabled, pollIntervalSeconds
     }
 
-    /// 手写解码：旧存档没有 `perDeviceThresholds`（新增字段），必须容忍缺省；
-    /// 任一字段类型异常也不得让整份配置失效（回落默认值）。
+    /// 手写解码：旧存档没有 `perDeviceThresholds`/`systemPageBatteryReadingEnabled`（新增字段），
+    /// 必须容忍缺省；任一字段类型异常也不得让整份配置失效（回落默认值）。
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = ReminderSettingsState()
@@ -66,6 +70,9 @@ public struct ReminderSettingsState: Codable, Equatable {
             ?? defaults.batteryThreshold
         perDeviceThresholds = (try? container.decodeIfPresent([String: Int].self, forKey: .perDeviceThresholds))
             ?? [:]
+        systemPageBatteryReadingEnabled =
+            (try? container.decodeIfPresent(Bool.self, forKey: .systemPageBatteryReadingEnabled))
+            ?? defaults.systemPageBatteryReadingEnabled
         pollIntervalSeconds = (try? container.decodeIfPresent(Double.self, forKey: .pollIntervalSeconds))
             ?? defaults.pollIntervalSeconds
     }

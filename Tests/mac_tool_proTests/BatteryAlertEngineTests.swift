@@ -209,6 +209,16 @@ final class ReminderSettingsStoreTests: XCTestCase {
         XCTAssertEqual(state.batteryThreshold, 25)
         XCTAssertEqual(state.pollIntervalSeconds, 90)
         XCTAssertTrue(state.perDeviceThresholds.isEmpty, "旧存档无单设备阈值 → 空表")
+        XCTAssertFalse(state.systemPageBatteryReadingEnabled, "旧存档无页面读取开关 → 默认关闭")
+    }
+
+    /// 页面读取开关存取往返。
+    func test_systemPageReadingRoundTrip() {
+        let store = ReminderSettingsStore(defaults: defaults)
+        var state = ReminderSettingsState()
+        state.systemPageBatteryReadingEnabled = true
+        store.save(state)
+        XCTAssertTrue(store.load().systemPageBatteryReadingEnabled)
     }
 
     /// 损坏数据降级为默认值（不崩溃）。

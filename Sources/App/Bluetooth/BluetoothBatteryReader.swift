@@ -17,14 +17,19 @@ import IOKit
 /// 性能：私有框架只加载一次（`dispatch_once` 语义的 static let）；读取全是进程内同步调用。
 /// 安全：调用注入 selector 前做三重防御（框架已加载 + `responds(to:)` + 返回类型为整型），
 /// 任一不满足即视为读不到，绝不按猜测的 ABI 调用；不向日志写入任何设备信息。
-final class BluetoothBatteryReader: BluetoothBatteryReading {
+final class BluetoothBatteryReader: BluetoothBatteryReading, BluetoothPageBatteryProviding {
+
+    /// 实验性兜底：系统设置蓝牙页电量（设备名 → 电量）。
+    /// macOS 不向第三方 App 提供 BLE HID 电量，此闭包由 SystemBluetoothPageReader 提供；
+    /// 未开启时为 nil（零开销）。只在监控队列上读写。
+    var pageBatteryProvider: (() -> [String: Int])?
 
     init() {}
 
     /// 一轮快照：全部已配对设备（含未连接；调用方按需过滤）。
     func snapshot() -> [BluetoothDeviceBattery] {
         let hidPercents = Self.appleHIDBatteryPercents()
-        return (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? [])
+        var devices: [BluetoothDeviceBattery] = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? [])
             .compactMap { device -> BluetoothDeviceBattery? in
                 guard let address = device.addressString else { return nil }
                 let name = device.name ?? address
@@ -41,6 +46,11 @@ final class BluetoothBatteryReader: BluetoothBatteryReading {
                 return BluetoothDeviceBattery(id: address, name: name, connected: connected,
                                               batteryPercent: resolved.percent, parts: resolved.parts)
             }
+        // 最后兜底：读不到电量的已连接设备，用系统设置蓝牙页上的显示值补齐
+        if let provider = pageBatteryProvider {
+            devices = BluetoothPageBatteryParsing.apply(pageBatteries: provider(), to: devices)
+        }
+        return devices
     }
 
     // MARK: - BluetoothManager 注入路径（Apple 音频设备）

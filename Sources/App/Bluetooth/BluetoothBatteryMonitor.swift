@@ -18,6 +18,8 @@ final class BluetoothBatteryMonitor {
     private let scheduler: PollScheduler
     private let log: (String) -> Void
     private let queue: DispatchQueue
+    /// 系统设置蓝牙页读取器工厂（App 注入 AX 实现；单测注入桩或 nil）。
+    private let pageReaderFactory: () -> BluetoothPageBatteryReading?
 
     // 以下状态只在 queue 上读写。
     private var timerHandle: PollSchedulerHandle?
@@ -25,6 +27,8 @@ final class BluetoothBatteryMonitor {
     private var engine: BatteryAlertEngine?
     private var settings = ReminderSettingsState()
     private var notifiedIDs: Set<String> = []
+    /// 实验性「系统页面读取」会话；nil = 未开启。
+    private var pageReader: BluetoothPageBatteryReading?
 
     /// 轮询间隔下限：再小的设置也按此执行（防 0 间隔空转）。
     static let minPollIntervalSeconds: Double = 5
@@ -34,12 +38,14 @@ final class BluetoothBatteryMonitor {
          queue: DispatchQueue = DispatchQueue(label: "com.zp.shengshoubuying.battery-monitor",
                                                qos: .utility),
          scheduler: @escaping PollScheduler = DispatchPollScheduler.schedule,
-         log: @escaping (String) -> Void = DiagLog.write) {
+         log: @escaping (String) -> Void = DiagLog.write,
+         pageReaderFactory: @escaping () -> BluetoothPageBatteryReading? = { nil }) {
         self.reader = reader
         self.notifier = notifier
         self.queue = queue
         self.scheduler = scheduler
         self.log = log
+        self.pageReaderFactory = pageReaderFactory
     }
 
     /// 应用新设置（线程安全，可反复调用）。
@@ -61,6 +67,17 @@ final class BluetoothBatteryMonitor {
     func stop() {
         queue.async { [self] in
             stopLocked()
+            disablePageReaderLocked()
+            engine = nil
+            settings = ReminderSettingsState()
+        }
+    }
+
+    /// 同步停止（App 退出时用）：等待队列内清理完成，保证系统设置窗口位置被还原。
+    func stopSynchronously() {
+        queue.sync {
+            stopLocked()
+            disablePageReaderLocked()
             engine = nil
             settings = ReminderSettingsState()
         }
@@ -104,12 +121,15 @@ final class BluetoothBatteryMonitor {
         guard new.batteryAlertsEnabled else {
             if wasEnabled {
                 stopLocked()
+                disablePageReaderLocked()
                 withdrawAllLocked()
                 log("BatteryMonitor: stopped")
             }
             engine = nil
             return
         }
+
+        updatePageReaderLocked(enabled: new.systemPageBatteryReadingEnabled)
 
         if !wasEnabled || thresholdChanged {
             // 阈值变化会让滞回语义改变：撤下旧通知并按新阈值重建（提醒状态从零计）
@@ -124,8 +144,34 @@ final class BluetoothBatteryMonitor {
         }
     }
 
-    private func startTimerLocked(interval: Double) {
-        stopLocked()
+    /// 启停「系统设置蓝牙页读取」（实验性）：开启时挂上 AX 兜底来源，
+    /// 关闭时摘除并还原系统设置窗口位置。读取器只在开启期间存在。
+    private func updatePageReaderLocked(enabled: Bool) {
+        guard let provider = reader as? BluetoothPageBatteryProviding else { return }
+        if enabled {
+            guard pageReader == nil else { return }
+            guard let made = pageReaderFactory() else { return }
+            pageReader = made
+            provider.pageBatteryProvider = { [weak self] in
+                self?.pageReader?.readBatteries() ?? [:]
+            }
+            log("BatteryMonitor: system page reading enabled")
+        } else {
+            guard pageReader != nil else { return }
+            provider.pageBatteryProvider = nil
+            pageReader?.stop()
+            pageReader = nil
+            log("BatteryMonitor: system page reading disabled")
+        }
+    }
+
+    private func disablePageReaderLocked() {
+        (reader as? BluetoothPageBatteryProviding)?.pageBatteryProvider = nil
+        pageReader?.stop()
+        pageReader = nil
+    }
+
+    private func startTimerLocked(interval: Double) {        stopLocked()
         // fire 再跳回 queue：状态机只在队列上跑（生产中定时器本就在 queue 上，此跳转零成本）
         timerHandle = scheduler(queue, interval) { [weak self] in
             self?.queue.async { self?.pollLocked() }

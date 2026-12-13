@@ -25,7 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 蓝牙电量监控：提醒关闭时零开销（applySettings 控制），启动即按持久化设置启停
     private lazy var bluetoothBatteryMonitor = BluetoothBatteryMonitor(
         reader: BluetoothBatteryReader(),
-        notifier: SystemBatteryAlertNotifier())
+        notifier: SystemBatteryAlertNotifier(),
+        pageReaderFactory: { SystemBluetoothPageReader() })
     private let remoteControlServer = RemoteControlServer.shared
     private var eventTapListener: CGEventTapHotkeyListener?
     private var permissionTimer: Timer?
@@ -586,5 +587,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 提醒设置变更（面板保存后发出）：重新启停监控
     @objc private func reminderSettingsChanged() {
         bluetoothBatteryMonitor.applySettings(ReminderSettingsStore().load())
+    }
+
+    /// 退出前还原实验性「系统页面读取」移动过的系统设置窗口。
+    func applicationWillTerminate(_ notification: Notification) {
+        bluetoothBatteryMonitor.stopSynchronously()
     }
 }

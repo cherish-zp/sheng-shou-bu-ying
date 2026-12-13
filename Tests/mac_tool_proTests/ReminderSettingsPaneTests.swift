@@ -376,3 +376,33 @@ final class ReminderSettingsPaneTests: XCTestCase {
         XCTAssertEqual(slider.integerValue, 50, "越界阈值在滑杆上夹到上限")
     }
 }
+
+// MARK: - 页面读取开关（实验性）
+
+extension ReminderSettingsPaneTests {
+
+    /// 页面读取开关：点击即持久化，再次点击关闭。
+    func test_systemPageSwitchPersists() {
+        let pane = ReminderSettingsPaneView(store: store)
+        XCTAssertEqual(pane.systemPageSwitch.state, .off, "默认关闭")
+
+        let enabled = expectation(forNotification: .reminderSettingsDidChange, object: nil)
+        pane.systemPageSwitch.performClick(nil)
+        wait(for: [enabled], timeout: 1)
+        XCTAssertTrue(store.load().systemPageBatteryReadingEnabled)
+
+        let disabled = expectation(forNotification: .reminderSettingsDidChange, object: nil)
+        pane.systemPageSwitch.performClick(nil)
+        wait(for: [disabled], timeout: 1)
+        XCTAssertFalse(store.load().systemPageBatteryReadingEnabled)
+    }
+
+    /// 开关状态从持久化设置回填。
+    func test_systemPageSwitchReflectsStoredState() {
+        var state = ReminderSettingsState()
+        state.systemPageBatteryReadingEnabled = true
+        store.save(state)
+        let pane = ReminderSettingsPaneView(store: store)
+        XCTAssertEqual(pane.systemPageSwitch.state, .on)
+    }
+}

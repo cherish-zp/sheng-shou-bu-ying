@@ -669,6 +669,8 @@ final class ReminderSettingsPaneView: NSView {
     }
 
     private let batterySwitch = NSSwitch()
+    /// 实验性：从系统设置蓝牙页读取第三方设备电量。
+    let systemPageSwitch = NSSwitch()
     private let thresholdSlider: NSSlider
     private let thresholdValueLabel = NSTextField(labelWithString: "")
     private var authHintLabel: NSTextField!
@@ -769,15 +771,26 @@ final class ReminderSettingsPaneView: NSView {
         let deviceBox = makeGroupBox(title: "设备电量", content: deviceListStack)
 
         // 说明：第三方 BLE 鼠标/键盘的电量由 macOS 独占读取（系统 UI 走私有 ATT 通道），
-        // 第三方 App 拿不到——如实说明，避免用户以为是本功能故障。
-        let deviceHint = NSTextField(labelWithString: "第三方蓝牙鼠标/键盘的电量由 macOS 独占读取，本功能暂无法显示（AirPods 等 Apple 设备正常）。")
+        // 第三方 App 拿不到；开启「页面读取」可从系统设置蓝牙页的显示值兜底。
+        let deviceHint = NSTextField(labelWithString: "第三方蓝牙鼠标/键盘的电量由 macOS 独占读取；可开启下方「页面读取」从系统设置蓝牙页兜底（实验性）。")
         deviceHint.font = .systemFont(ofSize: 11)
         deviceHint.textColor = UITheme.textSecondary
         deviceHint.lineBreakMode = .byWordWrapping
         deviceHint.maximumNumberOfLines = 2
 
+        // 实验性：系统设置蓝牙页读取（AX 读取 Apple 自己的 UI，不截屏）
+        systemPageSwitch.controlSize = .small
+        systemPageSwitch.target = self
+        systemPageSwitch.action = #selector(systemPageReadingChanged(_:))
+        let pageRow = makeRow(label: "页面读取", controls: [systemPageSwitch])
+        let pageHint = NSTextField(labelWithString: "开启后会在后台常驻一个系统设置窗口（自动移出屏幕），仅读取文本，不截屏。")
+        pageHint.font = .systemFont(ofSize: 11)
+        pageHint.textColor = UITheme.textSecondary
+        pageHint.lineBreakMode = .byWordWrapping
+        pageHint.maximumNumberOfLines = 2
+
         let stack = NSStackView(views: [titleLabel, hintLabel, alertBox, alertHint,
-                                        authHintLabel, deviceBox, deviceHint])
+                                        authHintLabel, deviceBox, deviceHint, pageRow, pageHint])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -826,6 +839,7 @@ final class ReminderSettingsPaneView: NSView {
     private func syncFromStore() {
         let state = store.load()
         batterySwitch.state = state.batteryAlertsEnabled ? .on : .off
+        systemPageSwitch.state = state.systemPageBatteryReadingEnabled ? .on : .off
         thresholdSlider.integerValue = max(10, min(50, state.batteryThreshold))
         thresholdValueLabel.stringValue = "\(thresholdSlider.integerValue)%"
     }
@@ -849,6 +863,13 @@ final class ReminderSettingsPaneView: NSView {
         notificationAuthorization?.requestAuthorization { [weak self] _ in
             DispatchQueue.main.async { self?.showAuthorizationStatusIfNeeded() }
         }
+    }
+
+    /// 页面读取开关：立即持久化（运行时据此启停 AX 读取与窗口还原）。
+    @objc private func systemPageReadingChanged(_ sender: NSSwitch) {
+        let on = sender.state == .on
+        persist { $0.systemPageBatteryReadingEnabled = on }
+        refreshDevices()
     }
 
     /// 滑杆防抖：拖动即时更新数值标签，持久化+全局通知延迟到停止拖动 120ms 后。
