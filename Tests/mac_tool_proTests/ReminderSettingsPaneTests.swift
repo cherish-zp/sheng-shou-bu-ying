@@ -334,6 +334,55 @@ final class ReminderSettingsPaneTests: XCTestCase {
         }
     }
 
+    /// 回归：表头与数据行四列必须逐列对齐（曾因下拉宽度与表头列宽不一致错位 12pt）。
+    /// 说明：控件按对齐矩形排版，frame 与列起点可差 ~2pt（AppKit 边框内边距），故控件列容差 2.5。
+    func test_layout_deviceColumnsAlignWithHeader() throws {
+        let pane = ReminderSettingsPaneView(store: store)
+        let devices = [BluetoothDeviceBattery(id: "KB-01", name: "键盘", connected: true, batteryPercent: 50)]
+        pane.deviceSnapshotProvider = { completion in completion(devices) }
+        let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 500),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        host.contentView = pane
+        pane.isHidden = false
+        spin()
+
+        // 收集面板内所有文本标签及其面板坐标（用于按行定位表头）
+        var fields: [(text: String, frame: NSRect)] = []
+        func walk(_ view: NSView) {
+            for sub in view.subviews {
+                if let field = sub as? NSTextField {
+                    fields.append((field.stringValue, field.convert(field.bounds, to: pane)))
+                }
+                walk(sub)
+            }
+        }
+        walk(pane)
+
+        func header(_ text: String, sameRowAs anchorY: CGFloat? = nil) -> NSRect? {
+            fields.first { item in
+                guard item.text == text else { return false }
+                guard let anchorY else { return true }
+                return abs(item.frame.midY - anchorY) < 1
+            }?.frame
+        }
+        let headerName = try XCTUnwrap(header("设备"))
+        let headerBattery = try XCTUnwrap(header("电量", sameRowAs: headerName.midY))
+        let headerThreshold = try XCTUnwrap(header("阈值", sameRowAs: headerName.midY))
+        let headerAlert = try XCTUnwrap(header("提醒", sameRowAs: headerName.midY))
+
+        let nameCell = try XCTUnwrap(header("键盘"))
+        let batteryCell = try XCTUnwrap(header("50%"))
+        let popup = try XCTUnwrap(find(NSPopUpButton.self, in: pane))
+        let toggle = try XCTUnwrap(deviceSwitch(in: pane, id: "KB-01"))
+
+        func x(_ view: NSView) -> CGFloat { view.convert(view.bounds, to: pane).minX }
+
+        XCTAssertEqual(headerName.minX, nameCell.minX, accuracy: 0.5, "设备列未对齐")
+        XCTAssertEqual(headerBattery.minX, batteryCell.minX, accuracy: 0.5, "电量列未对齐")
+        XCTAssertEqual(headerThreshold.minX, x(popup), accuracy: 2.5, "阈值列未对齐")
+        XCTAssertEqual(headerAlert.minX, x(toggle), accuracy: 2.5, "提醒列未对齐")
+    }
+
     // MARK: - 通知权限提示
 
     /// 已开启提醒但通知权限被拒：面板给出可见提示（否则提醒静默失败、用户无从得知）。
@@ -347,7 +396,7 @@ final class ReminderSettingsPaneTests: XCTestCase {
         XCTAssertFalse(disabled.isAuthorizationHintVisible, "提醒关闭时不应提示权限")
 
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.setAlertEnabled(true, for: "AA-BB")
         store.save(state)
         let denied = ReminderSettingsPaneView(store: store, notificationAuthorization: auth)
         denied.showAuthorizationStatusIfNeeded()
@@ -371,24 +420,58 @@ final class ReminderSettingsPaneTests: XCTestCase {
 
     // MARK: - 持久化
 
-    func test_turningSwitchOn_persistsNotifiesAndRequestsAuthorization() throws {
+    /// 单设备开关：默认关；开启即持久化到该设备并请求通知权限；再点关闭。
+    func test_deviceAlertSwitch_persistsNotifiesAndRequestsAuthorization() throws {
         let auth = AuthorizationStub()
         let pane = ReminderSettingsPaneView(store: store, notificationAuthorization: auth)
-        let toggle = try XCTUnwrap(find(NSSwitch.self, in: pane))
+        let devices = [BluetoothDeviceBattery(id: "KB-01", name: "键盘", connected: true, batteryPercent: 50)]
+        pane.deviceSnapshotProvider = { completion in completion(devices) }
+        let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        host.contentView = pane
+        pane.isHidden = false
+        spin()
+
+        let toggle = try XCTUnwrap(deviceSwitch(in: pane, id: "KB-01"))
+        XCTAssertEqual(toggle.state, .off, "每台设备默认关闭")
 
         let enabled = expectation(forNotification: .reminderSettingsDidChange, object: nil)
         toggle.performClick(nil)
         wait(for: [enabled], timeout: 1)
-        XCTAssertTrue(store.load().batteryAlertsEnabled)
+        XCTAssertTrue(store.load().isAlertEnabled(for: "KB-01"), "开启后写入该设备")
         spin()
-        XCTAssertEqual(auth.requestCount, 1, "开启时请求通知权限")
+        XCTAssertEqual(auth.requestCount, 1, "首次开启时请求通知权限")
 
         let disabled = expectation(forNotification: .reminderSettingsDidChange, object: nil)
         toggle.performClick(nil)
         wait(for: [disabled], timeout: 1)
-        XCTAssertFalse(store.load().batteryAlertsEnabled)
+        XCTAssertFalse(store.load().isAlertEnabled(for: "KB-01"), "再次点击关闭")
         spin()
         XCTAssertEqual(auth.requestCount, 1, "关闭时不再请求权限")
+    }
+
+    /// 未连接设备的提醒开关禁用（无法监控），并给出说明。
+    func test_unconnectedDeviceSwitchIsDisabled() throws {
+        let pane = ReminderSettingsPaneView(store: store)
+        let devices = [BluetoothDeviceBattery(id: "OLD-01", name: "旧鼠标", connected: false, batteryPercent: nil)]
+        pane.deviceSnapshotProvider = { completion in completion(devices) }
+        let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        host.contentView = pane
+        pane.isHidden = false
+        spin()
+        let toggle = try XCTUnwrap(deviceSwitch(in: pane, id: "OLD-01"))
+        XCTAssertFalse(toggle.isEnabled, "未连接设备不能开启提醒")
+        XCTAssertEqual(toggle.state, .off)
+    }
+
+    /// 按 id 找设备行上的开关（行开关以归一化设备 id 作为 identifier）。
+    private func deviceSwitch(in view: NSView, id: String) -> NSSwitch? {
+        for sub in view.subviews {
+            if let toggle = sub as? NSSwitch, toggle.identifier?.rawValue == id { return toggle }
+            if let found = deviceSwitch(in: sub, id: id) { return found }
+        }
+        return nil
     }
 
     func test_thresholdSlider_persistsAfterDebounce() throws {

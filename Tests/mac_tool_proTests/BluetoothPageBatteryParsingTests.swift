@@ -84,3 +84,37 @@ final class BluetoothPageBatteryParsingTests: XCTestCase {
         XCTAssertEqual(BluetoothPageBatteryParsing.apply(pageBatteries: [:], to: devices), devices)
     }
 }
+
+/// 页面电量缓存（PageBatteryCache）：AX 读取昂贵，TTL 内复用、过期重读、关闭清空。
+final class PageBatteryCacheTests: XCTestCase {
+
+    func test_reusesValuesWithinTTL() {
+        var cache = PageBatteryCache(ttl: 60)
+        var loads = 0
+        let t0 = Date()
+        _ = cache.values(now: t0) { loads += 1; return ["A": 1] }
+        let second = cache.values(now: t0.addingTimeInterval(30)) { loads += 1; return ["A": 2] }
+        XCTAssertEqual(loads, 1, "TTL 内不重复读取")
+        XCTAssertEqual(second["A"], 1)
+    }
+
+    func test_reloadsAfterTTL() {
+        var cache = PageBatteryCache(ttl: 60)
+        var loads = 0
+        let t0 = Date()
+        _ = cache.values(now: t0) { loads += 1; return ["A": 1] }
+        let later = cache.values(now: t0.addingTimeInterval(61)) { loads += 1; return ["A": 2] }
+        XCTAssertEqual(loads, 2, "过期后重新读取")
+        XCTAssertEqual(later["A"], 2)
+    }
+
+    func test_clearForcesReload() {
+        var cache = PageBatteryCache(ttl: 60)
+        var loads = 0
+        let t0 = Date()
+        _ = cache.values(now: t0) { loads += 1; return ["A": 1] }
+        cache.clear()
+        _ = cache.values(now: t0.addingTimeInterval(1)) { loads += 1; return ["A": 3] }
+        XCTAssertEqual(loads, 2)
+    }
+}

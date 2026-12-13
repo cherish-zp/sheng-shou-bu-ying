@@ -22,7 +22,14 @@ final class BluetoothBatteryReader: BluetoothBatteryReading, BluetoothPageBatter
     /// 实验性兜底：系统设置蓝牙页电量（设备名 → 电量）。
     /// macOS 不向第三方 App 提供 BLE HID 电量，此闭包由 SystemBluetoothPageReader 提供；
     /// 未开启时为 nil（零开销）。只在监控队列上读写。
-    var pageBatteryProvider: (() -> [String: Int])?
+    var pageBatteryProvider: (() -> [String: Int])? {
+        didSet {
+            if pageBatteryProvider == nil { pageCache.clear() }
+        }
+    }
+
+    /// 页面电量缓存：AX 单次约 175ms，设备列表每 5 秒刷新，必须限频。
+    private var pageCache = PageBatteryCache()
 
     init() {}
 
@@ -48,7 +55,8 @@ final class BluetoothBatteryReader: BluetoothBatteryReading, BluetoothPageBatter
             }
         // 最后兜底：读不到电量的已连接设备，用系统设置蓝牙页上的显示值补齐
         if let provider = pageBatteryProvider {
-            devices = BluetoothPageBatteryParsing.apply(pageBatteries: provider(), to: devices)
+            let pageValues = pageCache.values(now: Date()) { provider() }
+            devices = BluetoothPageBatteryParsing.apply(pageBatteries: pageValues, to: devices)
         }
         return devices
     }

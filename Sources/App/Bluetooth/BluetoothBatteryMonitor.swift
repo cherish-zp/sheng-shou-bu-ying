@@ -111,17 +111,21 @@ final class BluetoothBatteryMonitor {
     // MARK: - 队列内实现
 
     private func applySettingsLocked(_ new: ReminderSettingsState) {
-        let wasEnabled = settings.batteryAlertsEnabled
+        // 按设备开启：没有任何设备开启时完全不工作
+        let wasEnabled = settings.hasAnyEnabledDevice
         let threshold = Self.effectiveThreshold(new.batteryThreshold)
         let overrides = Self.effectiveOverrides(new.perDeviceThresholds)
         let thresholdChanged = engine != nil
             && (engine?.defaultThreshold != threshold || engine?.overridesSnapshot != overrides)
+        let enabledSetChanged = new.alertEnabledDeviceIDs != settings.alertEnabledDeviceIDs
         settings = new
+        // 页面读取是「设备列表的数据来源」，独立于提醒开关：
+        // 即使没有任何设备开启提醒，面板也要能显示第三方设备电量。
+        updatePageReaderLocked(enabled: new.systemPageBatteryReadingEnabled)
 
-        guard new.batteryAlertsEnabled else {
+        guard new.hasAnyEnabledDevice else {
             if wasEnabled {
                 stopLocked()
-                disablePageReaderLocked()
                 withdrawAllLocked()
                 log("BatteryMonitor: stopped")
             }
@@ -129,11 +133,9 @@ final class BluetoothBatteryMonitor {
             return
         }
 
-        updatePageReaderLocked(enabled: new.systemPageBatteryReadingEnabled)
-
-        if !wasEnabled || thresholdChanged {
-            // 阈值变化会让滞回语义改变：撤下旧通知并按新阈值重建（提醒状态从零计）
-            if thresholdChanged { withdrawAllLocked() }
+        if !wasEnabled || thresholdChanged || enabledSetChanged {
+            // 阈值/启用集合变化：撤下旧通知并按新配置重建（提醒状态从零计）
+            if thresholdChanged || enabledSetChanged { withdrawAllLocked() }
             engine = BatteryAlertEngine(defaultThreshold: threshold, overrides: overrides)
             if !wasEnabled { log("BatteryMonitor: started") }
         }
@@ -189,7 +191,9 @@ final class BluetoothBatteryMonitor {
         // 已停用（定时器已取消但仍有在途回调）：不触碰蓝牙
         guard var current = engine else { return }
         let devices = reader.snapshot()
-        let triggers = current.evaluate(devices: devices)
+        // 只评估该设备已开启提醒的项；未开启设备的引擎状态会被自动清空
+        let monitored = devices.filter { settings.isAlertEnabled(for: $0.id) }
+        let triggers = current.evaluate(devices: monitored)
         engine = current
 
         for trigger in triggers {
@@ -198,7 +202,7 @@ final class BluetoothBatteryMonitor {
         if !triggers.isEmpty {
             log("BatteryMonitor: alerted \(triggers.count) device(s)")
         }
-        withdrawRecoveredLocked(devices: devices, engine: current)
+        withdrawRecoveredLocked(devices: monitored, engine: current)
     }
 
     private func postAlertLocked(for device: BluetoothDeviceBattery, threshold: Int) {

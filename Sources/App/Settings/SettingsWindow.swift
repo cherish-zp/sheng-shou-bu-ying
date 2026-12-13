@@ -630,7 +630,10 @@ final class ReminderSettingsPaneView: NSView {
         /// 归一化设备 id（设置里单设备阈值的键）。
         let id: String
         let name: String
+        /// 列表里的紧凑电量（33% / 电量未知 / 未连接）；明细见 tooltip。
         let battery: String
+        /// 悬停提示用的完整电量文案（含分部明细）。
+        let batteryDetail: String
         /// 电量 ≤ 该设备阈值（电量未知/未连接不算低）。
         let isLow: Bool
         /// 该设备生效阈值。
@@ -638,6 +641,8 @@ final class ReminderSettingsPaneView: NSView {
         /// 是否使用默认阈值（未单独设置）。
         let usesDefaultThreshold: Bool
         let connected: Bool
+        /// 是否已开启该设备的电量提醒。
+        let alertEnabled: Bool
     }
 
     /// 设备区展示模型。全部设备都会列出，故 summary 恒为 nil（保留字段便于将来分组提示）。
@@ -661,19 +666,29 @@ final class ReminderSettingsPaneView: NSView {
         let rows = sorted.map { device -> DeviceRowModel in
             let id = BatteryAlertNotification.normalizedDeviceID(device.id)
             let threshold = settings.threshold(for: id)
+            let compact = device.connected
+                ? (device.batteryPercent.map { "\($0)%" } ?? "电量未知")
+                : "未连接"
             return DeviceRowModel(
                 id: id,
                 name: device.name,
-                battery: device.connected ? device.batteryDisplay : "未连接",
+                battery: compact,
+                batteryDetail: device.connected ? device.batteryDisplay : "未连接",
                 isLow: device.connected && (device.batteryPercent.map { $0 <= threshold } ?? false),
                 threshold: threshold,
                 usesDefaultThreshold: !settings.hasOverride(for: id),
-                connected: device.connected)
+                connected: device.connected,
+                alertEnabled: settings.isAlertEnabled(for: id))
         }
         return DeviceListModel(rows: rows, summary: nil)
     }
 
-    private let batterySwitch = NSSwitch()
+    /// 设备行四列固定宽度：名称 | 电量 | 阈值 | 提醒（保证逐行对齐）
+    static let nameColumnWidth: CGFloat = 170
+    static let batteryColumnWidth: CGFloat = 64
+    static let thresholdColumnWidth: CGFloat = 84
+    static let switchColumnWidth: CGFloat = 40
+
     private let thresholdSlider: NSSlider
     private let thresholdValueLabel = NSTextField(labelWithString: "")
     private var authHintLabel: NSTextField!
@@ -731,11 +746,7 @@ final class ReminderSettingsPaneView: NSView {
         hintLabel.font = .systemFont(ofSize: 12)
         hintLabel.textColor = UITheme.textSecondary
 
-        // —— 电量提醒组 ——
-        batterySwitch.controlSize = .regular
-        batterySwitch.target = self
-        batterySwitch.action = #selector(batterySwitchChanged(_:))
-
+        // —— 电量提醒组：没有全局开关，提醒按设备开启（在下方每行右侧） ——
         thresholdSlider.target = self
         thresholdSlider.action = #selector(thresholdChanged(_:))
         thresholdSlider.widthAnchor.constraint(equalToConstant: 140).isActive = true
@@ -743,15 +754,14 @@ final class ReminderSettingsPaneView: NSView {
         thresholdValueLabel.textColor = UITheme.textSecondary
 
         let thresholdRow = makeRow(label: "默认阈值", controls: [thresholdSlider, thresholdValueLabel])
-        let alertStack = NSStackView(views: [makeRow(label: "提醒开关", controls: [batterySwitch]),
-                                             thresholdRow])
+        let alertStack = NSStackView(views: [thresholdRow])
         alertStack.orientation = .vertical
         alertStack.alignment = .leading
         alertStack.spacing = 10
         alertStack.translatesAutoresizingMaskIntoConstraints = false
         let alertBox = makeGroupBox(title: "电量提醒", content: alertStack)
 
-        let alertHint = NSTextField(labelWithString: "连续两次读数低于阈值才提醒；回升到阈值 +5% 以上后恢复提醒。可在下方为每台设备单独设置阈值。")
+        let alertHint = NSTextField(labelWithString: "在下方为每台设备开启提醒并设置阈值；连续两次低于阈值才提醒，回升到阈值 +5% 以上后恢复。")
         alertHint.font = .systemFont(ofSize: 11)
         alertHint.textColor = UITheme.textSecondary
 
@@ -861,7 +871,6 @@ final class ReminderSettingsPaneView: NSView {
 
     private func syncFromStore() {
         let state = store.load()
-        batterySwitch.state = state.batteryAlertsEnabled ? .on : .off
         systemPageSwitch.state = state.systemPageBatteryReadingEnabled ? .on : .off
         updateSystemPageStatusLabel()
         thresholdSlider.integerValue = max(10, min(50, state.batteryThreshold))
@@ -886,12 +895,16 @@ final class ReminderSettingsPaneView: NSView {
 
     // MARK: - 动作
 
-    @objc private func batterySwitchChanged(_ sender: NSSwitch) {
+    /// 单设备提醒开关：写入按设备启用集合；首次开启时才请求通知权限
+    /// （Apple 建议：在能解释用途的上下文中请求，避免首启即弹）。
+    @objc private func deviceAlertToggled(_ sender: NSSwitch) {
+        guard let id = sender.identifier?.rawValue else { return }
         let on = sender.state == .on
-        persist { $0.batteryAlertsEnabled = on }
-        guard on else { return }
-        // 开关打开时才请求通知权限（Apple 建议：在能解释用途的上下文中请求，
-        // 避免首启即弹）。被拒不回拨开关——面板给出可见提示，通知静默失败不崩溃。
+        persist { $0.setAlertEnabled(on, for: id) }
+        guard on else {
+            refreshDevices()
+            return
+        }
         notificationAuthorization?.requestAuthorization { [weak self] _ in
             DispatchQueue.main.async { self?.showAuthorizationStatusIfNeeded() }
         }
@@ -925,7 +938,7 @@ final class ReminderSettingsPaneView: NSView {
     /// 用户无从得知。未注入授权交互（如纯测试环境）时直接隐藏。
     func showAuthorizationStatusIfNeeded() {
         guard let authorization = notificationAuthorization,
-              store.load().batteryAlertsEnabled else {
+              store.load().hasAnyEnabledDevice else {
             authHintLabel.isHidden = true
             return
         }
@@ -973,27 +986,69 @@ final class ReminderSettingsPaneView: NSView {
             devicePlaceholder.stringValue = "未发现已配对的蓝牙设备（若已拒绝蓝牙权限，请在「系统设置 → 隐私与安全性 → 蓝牙」中允许圣手捕影）"
             return
         }
+        deviceListStack.addArrangedSubview(makeDeviceHeaderRow())
         for row in model.rows {
-            let nameLabel = NSTextField(labelWithString: row.name)
-            nameLabel.font = .systemFont(ofSize: 13)
-            nameLabel.textColor = row.connected ? UITheme.textPrimary : UITheme.textSecondary
-            // 蓝牙设备名最长 248 字节：限宽 + 中间截断，防超长名横向顶出面板
-            nameLabel.lineBreakMode = .byTruncatingMiddle
-            nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            nameLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
-            let batteryLabel = NSTextField(labelWithString: row.battery)
-            batteryLabel.font = .systemFont(ofSize: 12)
-            batteryLabel.textColor = row.isLow ? .systemRed
-                : (row.connected ? UITheme.textPrimary : UITheme.textSecondary)
-            batteryLabel.widthAnchor.constraint(equalToConstant: 150).isActive = true
-            batteryLabel.alignment = .right
-            let thresholdPopup = makeThresholdPopup(row: row, defaultThreshold: settings.batteryThreshold)
-            let rowStack = NSStackView(views: [nameLabel, batteryLabel, thresholdPopup])
-            rowStack.orientation = .horizontal
-            rowStack.alignment = .centerY
-            rowStack.spacing = 12
-            deviceListStack.addArrangedSubview(rowStack)
+            deviceListStack.addArrangedSubview(makeDeviceRow(row, defaultThreshold: settings.batteryThreshold))
         }
+    }
+
+    /// 设备区表头：列宽与数据行一致，保证四列对齐。
+    private func makeDeviceHeaderRow() -> NSView {
+        func header(_ text: String, width: CGFloat, alignment: NSTextAlignment) -> NSTextField {
+            let label = NSTextField(labelWithString: text)
+            label.font = .systemFont(ofSize: 11)
+            label.textColor = UITheme.textSecondary
+            label.alignment = alignment
+            label.widthAnchor.constraint(equalToConstant: width).isActive = true
+            return label
+        }
+        let row = NSStackView(views: [
+            header("设备", width: Self.nameColumnWidth, alignment: .left),
+            header("电量", width: Self.batteryColumnWidth, alignment: .right),
+            header("阈值", width: Self.thresholdColumnWidth, alignment: .left),
+            header("提醒", width: Self.switchColumnWidth, alignment: .center),
+        ])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        return row
+    }
+
+    /// 单台设备行：名称 | 电量 | 阈值下拉 | 提醒开关（固定列宽，逐行对齐）。
+    private func makeDeviceRow(_ row: DeviceRowModel, defaultThreshold: Int) -> NSView {
+        let nameLabel = NSTextField(labelWithString: row.name)
+        nameLabel.font = .systemFont(ofSize: 13)
+        nameLabel.textColor = row.connected ? UITheme.textPrimary : UITheme.textSecondary
+        // 蓝牙设备名最长 248 字节：固定列宽 + 中间截断，保证列对齐且不顶出面板
+        nameLabel.lineBreakMode = .byTruncatingMiddle
+        nameLabel.widthAnchor.constraint(equalToConstant: Self.nameColumnWidth).isActive = true
+
+        let batteryLabel = NSTextField(labelWithString: row.battery)
+        batteryLabel.font = .systemFont(ofSize: 12)
+        batteryLabel.textColor = row.isLow ? .systemRed
+            : (row.connected ? UITheme.textPrimary : UITheme.textSecondary)
+        batteryLabel.alignment = .right
+        batteryLabel.widthAnchor.constraint(equalToConstant: Self.batteryColumnWidth).isActive = true
+        batteryLabel.toolTip = row.batteryDetail
+
+        let thresholdPopup = makeThresholdPopup(row: row, defaultThreshold: defaultThreshold)
+
+        // 每台设备独立的提醒开关（默认关）；未连接设备无法监控，禁用并说明原因
+        let alertSwitch = NSSwitch()
+        alertSwitch.controlSize = .small
+        alertSwitch.state = row.alertEnabled ? .on : .off
+        alertSwitch.identifier = NSUserInterfaceItemIdentifier(row.id)
+        alertSwitch.target = self
+        alertSwitch.action = #selector(deviceAlertToggled(_:))
+        alertSwitch.isEnabled = row.connected
+        alertSwitch.toolTip = row.connected ? "开启后该设备电量低于阈值时通知" : "设备未连接，连接后可开启提醒"
+        alertSwitch.widthAnchor.constraint(equalToConstant: Self.switchColumnWidth).isActive = true
+
+        let rowStack = NSStackView(views: [nameLabel, batteryLabel, thresholdPopup, alertSwitch])
+        rowStack.orientation = .horizontal
+        rowStack.alignment = .centerY
+        rowStack.spacing = 10
+        return rowStack
     }
 
     // MARK: - 单设备阈值
@@ -1022,7 +1077,8 @@ final class ReminderSettingsPaneView: NSView {
             popup.lastItem?.tag = row.threshold
             popup.select(popup.lastItem)
         }
-        popup.widthAnchor.constraint(equalToConstant: 96).isActive = true
+        // 与表头列宽一致：列宽不一致会让右侧开关列错位（实测差 12pt）
+        popup.widthAnchor.constraint(equalToConstant: Self.thresholdColumnWidth).isActive = true
         return popup
     }
 

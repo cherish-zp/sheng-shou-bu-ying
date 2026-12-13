@@ -119,7 +119,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 提醒关闭：不建定时器、不读蓝牙。
     func test_disabled_neverPolls() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = false
+        state.alertEnabledDeviceIDs = []
         apply(state)
         XCTAssertTrue(scheduler.intervals.isEmpty, "关闭时不得创建轮询")
         XCTAssertEqual(reader.callCount, 0, "关闭时不得读取蓝牙")
@@ -128,7 +128,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 开启：按设置间隔建一次定时器；重复应用相同设置不重建。
     func test_enabled_createsSingleTimerAndIsIdempotent() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["DEV-1"]
         state.pollIntervalSeconds = 60
         apply(state)
         apply(state)
@@ -138,11 +138,11 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 开启 → 关闭：取消定时器；此后触发旧回调也不再读蓝牙。
     func test_disableCancelsTimerAndStopsReading() {
         var on = ReminderSettingsState()
-        on.batteryAlertsEnabled = true
+        on.alertEnabledDeviceIDs = ["DEV-1"]
         apply(on)
         let callsAfterEnable = reader.callCount
         var off = on
-        off.batteryAlertsEnabled = false
+        off.alertEnabledDeviceIDs = []
         apply(off)
         XCTAssertEqual(scheduler.cancelCount, 1, "关闭时取消定时器")
         scheduler.fires.last?()
@@ -153,7 +153,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 间隔变更：以新间隔重建定时器。
     func test_intervalChangeRestartsTimer() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["DEV-1"]
         apply(state)
         state.pollIntervalSeconds = 120
         apply(state)
@@ -175,7 +175,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 连续两次低于阈值才投递一次通知；标识按设备固定；正文含设备名/电量/阈值。
     func test_twoConsecutiveLowReadsPostOneAlert() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["08-FF-44-46-69-94"]
         state.batteryThreshold = 20
         apply(state)
         reader.snapshots = [[airpods]]
@@ -192,7 +192,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 已提醒后持续低位不重复投递。
     func test_staysSilentWhileStillLow() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["08-FF-44-46-69-94"]
         apply(state)
         reader.snapshots = [[airpods]]
         poll(times: 2)
@@ -204,7 +204,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 回升越过「阈值 + 滞回」：撤下旧通知；再次连续跌破可重新提醒。
     func test_recoveryWithdrawsNotificationAndRearms() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["08-FF-44-46-69-94"]
         apply(state)
         reader.snapshots = [[airpods]]
         poll(times: 2)
@@ -227,11 +227,11 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 关闭提醒：撤下仍在通知中心的本功能通知。
     func test_disableWithdrawsDeliveredAlerts() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["08-FF-44-46-69-94"]
         apply(state)
         reader.snapshots = [[airpods]]
         poll(times: 2)
-        state.batteryAlertsEnabled = false
+        state.alertEnabledDeviceIDs = []
         apply(state)
         XCTAssertTrue(notifier.withdrawn.flatMap { $0 }.contains("battery-alert-08-FF-44-46-69-94"))
     }
@@ -239,7 +239,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 阈值变更：引擎重建（提醒状态从零计）并撤下旧阈值下的通知。
     func test_thresholdChangeRebuildsEngine() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["08-FF-44-46-69-94"]
         state.batteryThreshold = 20
         apply(state)
         reader.snapshots = [[airpods]]
@@ -259,7 +259,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 电量未知的设备永不投递通知。
     func test_unknownPercentDeviceNeverNotifies() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["AA"]
         apply(state)
         let unknown = BluetoothDeviceBattery(id: "AA", name: "键盘", connected: true, batteryPercent: nil)
         reader.snapshots = [[unknown]]
@@ -281,11 +281,11 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
             scheduler: DispatchPollScheduler.schedule,
             log: { _ in })
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["DEV-1"]
         realMonitor.applySettings(state)
         wait(for: [firstRead], timeout: 2)
         var off = state
-        off.batteryAlertsEnabled = false
+        off.alertEnabledDeviceIDs = []
         realMonitor.applySettings(off)
         realMonitor.drain()
     }
@@ -303,7 +303,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 单设备阈值：通知正文按该设备自己的阈值显示，且只有它触发。
     func test_perDeviceThresholdDrivesNotificationBody() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["AA-BB", "CC-DD"]
         state.batteryThreshold = 20
         state.perDeviceThresholds = ["AA-BB": 30]
         apply(state)
@@ -319,7 +319,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 只改单设备阈值：撤下该设备旧通知并重建引擎（其余定时器不动）。
     func test_perDeviceThresholdChangeWithdrawsAndRebuilds() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["AA-BB"]
         state.batteryThreshold = 20
         apply(state)
         let mouse = BluetoothDeviceBattery(id: "AA-BB", name: "鼠标", connected: true, batteryPercent: 15)
@@ -340,7 +340,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 默认关闭：不创建页面读取器（零开销）。
     func test_pageReadingDisabledByDefault_neverCreatesReader() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["DEV-1"]
         apply(state)
         XCTAssertEqual(pageReaderFactoryCalls, 0)
         XCTAssertNil(reader.pageBatteryProvider)
@@ -349,7 +349,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 开启：创建一次并挂上兜底来源；页面值能让「电量未知」的设备触发提醒。
     func test_pageReadingEnabledSuppliesBatteryForUnknownDevice() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["KB-01"]
         state.batteryThreshold = 20
         state.systemPageBatteryReadingEnabled = true
         pageReader.values = ["HyeKu KB1": 15]
@@ -369,7 +369,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 重复应用相同设置不重复创建；关闭时摘除来源并还原窗口（stop 一次）。
     func test_pageReadingToggleCreatesOnceAndRestoresOnDisable() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["DEV-1"]
         state.systemPageBatteryReadingEnabled = true
         apply(state)
         apply(state)
@@ -381,15 +381,38 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
         XCTAssertNil(reader.pageBatteryProvider)
     }
 
-    /// 关闭提醒：同时结束页面读取会话。
-    func test_disablingAlertsRestoresPageWindow() {
+    /// 页面读取独立于提醒开关：关闭全部设备提醒后仍为列表提供数据（不结束会话）。
+    func test_disablingAlertsKeepsPageReadingForDeviceList() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["DEV-1"]
         state.systemPageBatteryReadingEnabled = true
         apply(state)
         var off = state
-        off.batteryAlertsEnabled = false
+        off.alertEnabledDeviceIDs = []
         apply(off)
+        XCTAssertEqual(pageReader.stopCount, 0, "页面读取仍在为设备列表供数")
+        XCTAssertNotNil(reader.pageBatteryProvider)
+        XCTAssertEqual(scheduler.cancelCount, 1, "没有设备开启提醒 → 停止轮询定时器")
+    }
+
+    /// 没有任何设备开启提醒时，页面读取也能单独开启（供设备列表显示电量）。
+    func test_pageReadingWorksWithoutAnyDeviceAlertsEnabled() {
+        var state = ReminderSettingsState()
+        state.systemPageBatteryReadingEnabled = true
+        apply(state)
+        XCTAssertEqual(pageReaderFactoryCalls, 1)
+        XCTAssertNotNil(reader.pageBatteryProvider, "页面读取独立挂载")
+        XCTAssertTrue(scheduler.intervals.isEmpty, "无设备提醒 → 不轮询")
+    }
+
+    /// 关闭页面读取设置：结束会话并还原窗口。
+    func test_disablingPageReadingRestoresWindow() {
+        var state = ReminderSettingsState()
+        state.alertEnabledDeviceIDs = ["DEV-1"]
+        state.systemPageBatteryReadingEnabled = true
+        apply(state)
+        state.systemPageBatteryReadingEnabled = false
+        apply(state)
         XCTAssertEqual(pageReader.stopCount, 1)
         XCTAssertNil(reader.pageBatteryProvider)
     }
@@ -397,7 +420,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// App 退出（stop）：结束页面读取会话。
     func test_monitorStopRestoresPageWindow() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["DEV-1"]
         state.systemPageBatteryReadingEnabled = true
         apply(state)
         monitor.stop()
@@ -424,7 +447,7 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
     /// 日志隐私：任何日志行都不得包含设备名或设备地址（用户数据不入日志）。
     func test_logsNeverContainDeviceNameOrAddress() {
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["08-FF-44-46-69-94"]
         apply(state)
         reader.snapshots = [[airpods]]
         poll(times: 2)                       // 触发提醒
@@ -432,9 +455,9 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
                                              batteryPercent: 80)
         reader.snapshots = [[charged]]
         poll()                               // 回升撤回
-        state.batteryAlertsEnabled = false
+        state.alertEnabledDeviceIDs = []
         apply(state)                         // 关闭
-        state.batteryAlertsEnabled = true
+        state.alertEnabledDeviceIDs = ["08-FF-44-46-69-94"]
         apply(state)                         // 再开启
         XCTAssertFalse(logs.isEmpty, "运行时应产生日志（用于验证隐私）")
         for line in logs {

@@ -8,7 +8,8 @@ public extension Notification.Name {
 }
 
 /// 提醒设置（设置 →「提醒」选项卡的数据层）。
-/// 电量提醒默认关闭——关闭时运行时不轮询蓝牙（性能设计：零开销直到用户开启）。
+/// 提醒**按设备开启**（每台设备一个开关，默认关闭）——没有全局开关；
+/// 没有任何设备开启时运行时不轮询蓝牙（性能设计：零开销）。
 ///
 /// 阈值分两层：`batteryThreshold` 是默认值，`perDeviceThresholds` 按设备覆盖
 /// （键 = 归一化蓝牙地址，见 `BatteryAlertNotification.normalizedDeviceID`）。
@@ -18,7 +19,8 @@ public struct ReminderSettingsState: Codable, Equatable {
     /// 阈值合法区间（与滑杆/下拉可选值一致）。
     public static let thresholdRange = 5...95
 
-    public var batteryAlertsEnabled: Bool = false
+    /// 已开启电量提醒的设备（归一化 id 集合）。空 = 全部关闭（不轮询）。
+    public var alertEnabledDeviceIDs: Set<String> = []
     /// 默认阈值（未单独设置阈值的设备使用）。
     public var batteryThreshold: Int = 20
     /// 单设备阈值覆盖：归一化设备 id → 阈值。
@@ -49,14 +51,44 @@ public struct ReminderSettingsState: Codable, Equatable {
             ?? batteryThreshold
     }
 
+    /// 是否对该设备开启了电量提醒（键两侧归一化）。
+    public func isAlertEnabled(for deviceID: String) -> Bool {
+        alertEnabledDeviceIDs.contains(BatteryAlertNotification.normalizedDeviceID(deviceID))
+    }
+
+    /// 设置某设备是否开启电量提醒（归一化后写入）。
+    public mutating func setAlertEnabled(_ enabled: Bool, for deviceID: String) {
+        let key = BatteryAlertNotification.normalizedDeviceID(deviceID)
+        if enabled {
+            alertEnabledDeviceIDs.insert(key)
+        } else {
+            alertEnabledDeviceIDs.remove(key)
+        }
+    }
+
+    /// 是否有任何设备开启了提醒（决定运行时是否轮询）。
+    public var hasAnyEnabledDevice: Bool { !alertEnabledDeviceIDs.isEmpty }
+
     /// 阈值夹到合法区间（防越界配置让引擎「永不提醒」或「全部提醒」）。
     public static func clamped(_ value: Int) -> Int {
         min(max(value, thresholdRange.lowerBound), thresholdRange.upperBound)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case batteryAlertsEnabled, batteryThreshold, perDeviceThresholds,
+        case alertEnabledDeviceIDs, batteryThreshold, perDeviceThresholds,
              systemPageBatteryReadingEnabled, pollIntervalSeconds
+        /// 旧版全局开关：仅用于解码兼容（升级后按「每设备开关」语义，默认全关）。
+        case batteryAlertsEnabled
+    }
+
+    /// 手写编码：`batteryAlertsEnabled` 仅为解码兼容键，不再写出。
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(alertEnabledDeviceIDs, forKey: .alertEnabledDeviceIDs)
+        try container.encode(batteryThreshold, forKey: .batteryThreshold)
+        try container.encode(perDeviceThresholds, forKey: .perDeviceThresholds)
+        try container.encode(systemPageBatteryReadingEnabled, forKey: .systemPageBatteryReadingEnabled)
+        try container.encode(pollIntervalSeconds, forKey: .pollIntervalSeconds)
     }
 
     /// 手写解码：旧存档没有 `perDeviceThresholds`/`systemPageBatteryReadingEnabled`（新增字段），
@@ -64,8 +96,10 @@ public struct ReminderSettingsState: Codable, Equatable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = ReminderSettingsState()
-        batteryAlertsEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .batteryAlertsEnabled))
-            ?? defaults.batteryAlertsEnabled
+        // 旧版的全局开关不再生效（改为每设备开关）：解码后忽略，默认全关。
+        alertEnabledDeviceIDs =
+            (try? container.decodeIfPresent(Set<String>.self, forKey: .alertEnabledDeviceIDs))
+            ?? defaults.alertEnabledDeviceIDs
         batteryThreshold = (try? container.decodeIfPresent(Int.self, forKey: .batteryThreshold))
             ?? defaults.batteryThreshold
         perDeviceThresholds = (try? container.decodeIfPresent([String: Int].self, forKey: .perDeviceThresholds))

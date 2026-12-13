@@ -184,7 +184,7 @@ final class ReminderSettingsStoreTests: XCTestCase {
     func test_defaultsWhenEmpty() {
         let store = ReminderSettingsStore(defaults: defaults)
         XCTAssertEqual(store.load(), ReminderSettingsState())
-        XCTAssertFalse(store.load().batteryAlertsEnabled, "默认关闭（性能：不轮询）")
+        XCTAssertFalse(store.load().hasAnyEnabledDevice, "默认不监控任何设备（性能：不轮询）")
         XCTAssertTrue(store.load().perDeviceThresholds.isEmpty)
     }
 
@@ -192,7 +192,7 @@ final class ReminderSettingsStoreTests: XCTestCase {
     func test_roundTrip() {
         let store = ReminderSettingsStore(defaults: defaults)
         var state = ReminderSettingsState()
-        state.batteryAlertsEnabled = true
+        state.setAlertEnabled(true, for: "AA-BB-CC")
         state.batteryThreshold = 30
         state.perDeviceThresholds = ["AA-BB-CC": 45]
         state.pollIntervalSeconds = 120
@@ -205,7 +205,7 @@ final class ReminderSettingsStoreTests: XCTestCase {
         let legacy = #"{"batteryAlertsEnabled":true,"batteryThreshold":25,"pollIntervalSeconds":90}"#
         defaults.set(Data(legacy.utf8), forKey: "reminderSettings")
         let state = ReminderSettingsStore(defaults: defaults).load()
-        XCTAssertTrue(state.batteryAlertsEnabled)
+        XCTAssertFalse(state.hasAnyEnabledDevice, "旧版全局开关不再生效：按每设备开关语义默认全关")
         XCTAssertEqual(state.batteryThreshold, 25)
         XCTAssertEqual(state.pollIntervalSeconds, 90)
         XCTAssertTrue(state.perDeviceThresholds.isEmpty, "旧存档无单设备阈值 → 空表")
