@@ -279,6 +279,41 @@ final class BluetoothBatteryMonitorTests: XCTestCase {
         }
     }
 
+    /// 单设备阈值：通知正文按该设备自己的阈值显示，且只有它触发。
+    func test_perDeviceThresholdDrivesNotificationBody() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        state.batteryThreshold = 20
+        state.perDeviceThresholds = ["AA-BB": 30]
+        apply(state)
+        let mouse = BluetoothDeviceBattery(id: "AA-BB", name: "鼠标", connected: true, batteryPercent: 25)
+        let keyboard = BluetoothDeviceBattery(id: "CC-DD", name: "键盘", connected: true, batteryPercent: 25)
+        reader.snapshots = [[mouse, keyboard]]
+        poll(times: 2)
+        XCTAssertEqual(notifier.posted.count, 1, "只有 25% ≤ 自身阈值 30% 的鼠标提醒")
+        XCTAssertTrue(notifier.posted[0].body.contains("30%"), "正文用该设备阈值 30%")
+        XCTAssertTrue(notifier.posted[0].identifier.contains("AA-BB"))
+    }
+
+    /// 只改单设备阈值：撤下该设备旧通知并重建引擎（其余定时器不动）。
+    func test_perDeviceThresholdChangeWithdrawsAndRebuilds() {
+        var state = ReminderSettingsState()
+        state.batteryAlertsEnabled = true
+        state.batteryThreshold = 20
+        apply(state)
+        let mouse = BluetoothDeviceBattery(id: "AA-BB", name: "鼠标", connected: true, batteryPercent: 15)
+        reader.snapshots = [[mouse]]
+        poll(times: 2)
+        XCTAssertEqual(notifier.posted.count, 1)
+        XCTAssertTrue(notifier.withdrawn.isEmpty)
+
+        state.perDeviceThresholds = ["AA-BB": 40]
+        apply(state)
+        XCTAssertEqual(notifier.withdrawn.flatMap { $0 }, ["battery-alert-AA-BB"],
+                       "单设备阈值变化撤下旧通知")
+        XCTAssertEqual(scheduler.intervals, [60], "只改阈值不重建定时器")
+    }
+
     // MARK: - 设置面板数据源 / 隐私
 
     /// 设置面板取快照：返回读取结果（回调主线程），且不依赖提醒开关。

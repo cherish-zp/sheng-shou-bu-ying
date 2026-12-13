@@ -82,12 +82,23 @@ final class BluetoothBatteryMonitor {
         min(max(threshold, 1), 99)
     }
 
+    /// 生效的单设备阈值表：过滤越界值并归一化键。
+    static func effectiveOverrides(_ raw: [String: Int]) -> [String: Int] {
+        var result: [String: Int] = [:]
+        for (key, value) in raw {
+            result[BatteryAlertNotification.normalizedDeviceID(key)] = min(max(value, 1), 99)
+        }
+        return result
+    }
+
     // MARK: - 队列内实现
 
     private func applySettingsLocked(_ new: ReminderSettingsState) {
         let wasEnabled = settings.batteryAlertsEnabled
         let threshold = Self.effectiveThreshold(new.batteryThreshold)
-        let thresholdChanged = engine != nil && engine?.threshold != threshold
+        let overrides = Self.effectiveOverrides(new.perDeviceThresholds)
+        let thresholdChanged = engine != nil
+            && (engine?.defaultThreshold != threshold || engine?.overridesSnapshot != overrides)
         settings = new
 
         guard new.batteryAlertsEnabled else {
@@ -101,8 +112,9 @@ final class BluetoothBatteryMonitor {
         }
 
         if !wasEnabled || thresholdChanged {
+            // 阈值变化会让滞回语义改变：撤下旧通知并按新阈值重建（提醒状态从零计）
             if thresholdChanged { withdrawAllLocked() }
-            engine = BatteryAlertEngine(threshold: threshold)
+            engine = BatteryAlertEngine(defaultThreshold: threshold, overrides: overrides)
             if !wasEnabled { log("BatteryMonitor: started") }
         }
 
@@ -131,21 +143,20 @@ final class BluetoothBatteryMonitor {
         // 已停用（定时器已取消但仍有在途回调）：不触碰蓝牙
         guard var current = engine else { return }
         let devices = reader.snapshot()
-        let toAlert = current.evaluate(devices: devices)
+        let triggers = current.evaluate(devices: devices)
         engine = current
 
-        for device in toAlert {
-            postAlertLocked(for: device)
+        for trigger in triggers {
+            postAlertLocked(for: trigger.device, threshold: trigger.threshold)
         }
-        if !toAlert.isEmpty {
-            log("BatteryMonitor: alerted \(toAlert.count) device(s)")
+        if !triggers.isEmpty {
+            log("BatteryMonitor: alerted \(triggers.count) device(s)")
         }
-        withdrawRecoveredLocked(devices: devices, threshold: current.threshold,
-                                hysteresis: current.resetHysteresis)
+        withdrawRecoveredLocked(devices: devices, engine: current)
     }
 
-    private func postAlertLocked(for device: BluetoothDeviceBattery) {
-        let body = BatteryAlertNotification.body(for: device, threshold: settings.batteryThreshold)
+    private func postAlertLocked(for device: BluetoothDeviceBattery, threshold: Int) {
+        let body = BatteryAlertNotification.body(for: device, threshold: threshold)
         guard !body.isEmpty else { return }
         let identifier = BatteryAlertNotification.identifier(for: device.id)
         notifier.postAlert(identifier: identifier,
@@ -153,13 +164,12 @@ final class BluetoothBatteryMonitor {
         notifiedIDs.insert(identifier)
     }
 
-    /// 设备回升到「阈值 + 滞回」以上：撤下它的旧通知并解除已提醒记录。
-    private func withdrawRecoveredLocked(devices: [BluetoothDeviceBattery],
-                                         threshold: Int, hysteresis: Int) {
+    /// 设备回升到「自身阈值 + 滞回」以上：撤下它的旧通知并解除已提醒记录。
+    private func withdrawRecoveredLocked(devices: [BluetoothDeviceBattery], engine: BatteryAlertEngine) {
         guard !notifiedIDs.isEmpty else { return }
         let recovered = Set(devices.filter { device in
             guard let percent = device.batteryPercent else { return false }
-            return percent >= threshold + hysteresis
+            return percent >= engine.threshold(for: device.id) + engine.resetHysteresis
         }.map { BatteryAlertNotification.identifier(for: $0.id) })
         withdraw(recovered)
     }

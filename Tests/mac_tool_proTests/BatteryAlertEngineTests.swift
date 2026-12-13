@@ -2,9 +2,9 @@ import XCTest
 @testable import mac_tool_proTests
 
 /// 低电量提醒引擎（BatteryAlertEngine）行为测试。
-/// 语义（threshold=20, consecutive=2, hysteresis=5）：
-/// 连续 2 次读数 ≤20 才提醒；提醒一次后静默；回升 ≥25 重置后可再触发；
-/// 电量未知（nil）/断连不参与。
+/// 语义（默认 threshold=20, consecutive=2, hysteresis=5）：
+/// 连续 2 次读数 ≤ 该设备阈值才提醒；提醒一次后静默；回升 ≥ 阈值+5 重置后可再触发；
+/// 电量未知（nil）/断连不参与；单设备可覆盖阈值。
 final class BatteryAlertEngineTests: XCTestCase {
 
     private func device(_ id: String = "dev-1", name: String = "测试耳机",
@@ -14,17 +14,18 @@ final class BatteryAlertEngineTests: XCTestCase {
 
     /// 单次跌破不提醒，连续第二次才提醒（防抖）。
     func test_consecutiveBelowThresholdTriggersAlert() {
-        var engine = BatteryAlertEngine(threshold: 20)
+        var engine = BatteryAlertEngine(defaultThreshold: 20)
         XCTAssertEqual(engine.evaluate(devices: [device(percent: 15)]).count, 0,
                        "第一次跌破不提醒（防单次抖动）")
-        let alerted = engine.evaluate(devices: [device(percent: 15)])
-        XCTAssertEqual(alerted.count, 1, "连续第二次跌破触发提醒")
-        XCTAssertEqual(alerted.first?.id, "dev-1")
+        let alerts = engine.evaluate(devices: [device(percent: 15)])
+        XCTAssertEqual(alerts.count, 1, "连续第二次跌破触发提醒")
+        XCTAssertEqual(alerts.first?.device.id, "dev-1")
+        XCTAssertEqual(alerts.first?.threshold, 20, "触发结果带出生效阈值")
     }
 
     /// 阈值边界：恰好等于阈值算跌破。
     func test_exactlyAtThresholdCountsAsBelow() {
-        var engine = BatteryAlertEngine(threshold: 20)
+        var engine = BatteryAlertEngine(defaultThreshold: 20)
         _ = engine.evaluate(devices: [device(percent: 20)])
         XCTAssertEqual(engine.evaluate(devices: [device(percent: 20)]).count, 1,
                        "=20 视为跌破")
@@ -32,7 +33,7 @@ final class BatteryAlertEngineTests: XCTestCase {
 
     /// 已提醒态不再重复提醒。
     func test_alertedOnceThenSilent() {
-        var engine = BatteryAlertEngine(threshold: 20)
+        var engine = BatteryAlertEngine(defaultThreshold: 20)
         _ = engine.evaluate(devices: [device(percent: 10)])
         _ = engine.evaluate(devices: [device(percent: 10)])   // 触发
         for _ in 0..<5 {
@@ -43,7 +44,7 @@ final class BatteryAlertEngineTests: XCTestCase {
 
     /// 回升越过 阈值+滞回 才重置；仅回到阈值区间内不重置。
     func test_recoveryResetsOnlyAboveHysteresis() {
-        var engine = BatteryAlertEngine(threshold: 20)
+        var engine = BatteryAlertEngine(defaultThreshold: 20)
         _ = engine.evaluate(devices: [device(percent: 10)])
         _ = engine.evaluate(devices: [device(percent: 10)])   // 触发
         _ = engine.evaluate(devices: [device(percent: 22)])   // 回升但 < 25：不重置
@@ -58,18 +59,17 @@ final class BatteryAlertEngineTests: XCTestCase {
 
     /// 电量未知（固件未上报）不参与：不累计、不触发。
     func test_unknownPercentIgnored() {
-        var engine = BatteryAlertEngine(threshold: 20)
+        var engine = BatteryAlertEngine(defaultThreshold: 20)
         for _ in 0..<5 {
             XCTAssertEqual(engine.evaluate(devices: [device(percent: nil)]).count, 0)
         }
-        // nil 期间不累计：随后连续两次真实跌破正常触发
         _ = engine.evaluate(devices: [device(percent: 10)])
         XCTAssertEqual(engine.evaluate(devices: [device(percent: 10)]).count, 1)
     }
 
     /// 断连即清状态：重连后从零计。
     func test_disconnectResetsStreak() {
-        var engine = BatteryAlertEngine(threshold: 20)
+        var engine = BatteryAlertEngine(defaultThreshold: 20)
         _ = engine.evaluate(devices: [device(percent: 15)])   // streak=1
         _ = engine.evaluate(devices: [device(connected: false, percent: 15)])  // 断连清状态
         _ = engine.evaluate(devices: [device(percent: 15)])   // streak=1（重新从零）
@@ -79,7 +79,7 @@ final class BatteryAlertEngineTests: XCTestCase {
 
     /// 快照里消失的设备同样清状态。
     func test_disappearedDeviceIsReset() {
-        var engine = BatteryAlertEngine(threshold: 20)
+        var engine = BatteryAlertEngine(defaultThreshold: 20)
         _ = engine.evaluate(devices: [device(percent: 15)])
         _ = engine.evaluate(devices: [])                     // 从快照消失
         _ = engine.evaluate(devices: [device(percent: 15)])
@@ -88,23 +88,77 @@ final class BatteryAlertEngineTests: XCTestCase {
 
     /// 多设备互不影响（按 id 独立计数）。
     func test_multipleDevicesIndependent() {
-        var engine = BatteryAlertEngine(threshold: 20)
+        var engine = BatteryAlertEngine(defaultThreshold: 20)
         let low = device("a", name: "A", percent: 10)
         let ok = device("b", name: "B", percent: 80)
         _ = engine.evaluate(devices: [low, ok])
-        let alerted = engine.evaluate(devices: [low, ok])
-        XCTAssertEqual(alerted.map(\.id), ["a"], "只有低电量的 A 被提醒")
+        let alerts = engine.evaluate(devices: [low, ok])
+        XCTAssertEqual(alerts.map(\.device.id), ["a"], "只有低电量的 A 被提醒")
     }
 
-    /// 已提醒后断连再重连：已提醒态也被清掉，可重新触发（换电池场景）。
+    /// 手动重置后重新计数提醒。
     func test_manualResetClearsAlertedState() {
-        var engine = BatteryAlertEngine(threshold: 20)
+        var engine = BatteryAlertEngine(defaultThreshold: 20)
         _ = engine.evaluate(devices: [device(percent: 10)])
         _ = engine.evaluate(devices: [device(percent: 10)])   // 触发
-        engine.reset(deviceID: "dev-1")                       // 手动重置
+        engine.reset(deviceID: "dev-1")
         _ = engine.evaluate(devices: [device(percent: 10)])
-        XCTAssertEqual(engine.evaluate(devices: [device(percent: 10)]).count, 1,
-                       "手动重置后重新计数提醒")
+        XCTAssertEqual(engine.evaluate(devices: [device(percent: 10)]).count, 1)
+    }
+
+    // MARK: - 单设备阈值
+
+    /// 单设备阈值覆盖默认值：30% 的鼠标在 25% 不提醒，20% 的设备在 25% 会提醒。
+    func test_perDeviceThresholdOverridesDefault() {
+        var engine = BatteryAlertEngine(defaultThreshold: 20,
+                                        overrides: ["AA-BB": 30])
+        XCTAssertEqual(engine.threshold(for: "AA-BB"), 30)
+        XCTAssertEqual(engine.threshold(for: "CC-DD"), 20, "未覆盖的设备用默认值")
+
+        let mouse = device("AA-BB", name: "鼠标", percent: 25)
+        _ = engine.evaluate(devices: [mouse])
+        XCTAssertEqual(engine.evaluate(devices: [mouse]).count, 1,
+                       "25% ≤ 鼠标自己的 30% 阈值 → 提醒")
+
+        let keyboard = device("CC-DD", name: "键盘", percent: 25)
+        _ = engine.evaluate(devices: [keyboard])
+        XCTAssertEqual(engine.evaluate(devices: [keyboard]).count, 0,
+                       "25% > 默认 20% → 不提醒")
+    }
+
+    /// 覆盖键大小写/分隔符归一：设置里的冒号写法与快照里的短横线写法等价。
+    func test_perDeviceThresholdKeyNormalization() {
+        var engine = BatteryAlertEngine(defaultThreshold: 20,
+                                        overrides: ["aa:bb:cc": 35])
+        XCTAssertEqual(engine.threshold(for: "AA-BB-CC"), 35)
+        let d = device("AA-BB-CC", percent: 30)
+        _ = engine.evaluate(devices: [d])
+        XCTAssertEqual(engine.evaluate(devices: [d]).count, 1)
+    }
+
+    /// 单设备滞回按该设备阈值计算：阈值 40 + 滞回 5 → 回升到 45 才重置。
+    func test_perDeviceHysteresisUsesOwnThreshold() {
+        var engine = BatteryAlertEngine(defaultThreshold: 20, overrides: ["AA-BB": 40])
+        let low = device("AA-BB", percent: 30)
+        _ = engine.evaluate(devices: [low])
+        _ = engine.evaluate(devices: [low])                   // 触发
+        _ = engine.evaluate(devices: [device("AA-BB", percent: 44)])  // 未过 45
+        _ = engine.evaluate(devices: [low])
+        XCTAssertEqual(engine.evaluate(devices: [low]).count, 0, "未过该设备滞回线不重置")
+        _ = engine.evaluate(devices: [device("AA-BB", percent: 45)])
+        _ = engine.evaluate(devices: [low])
+        XCTAssertEqual(engine.evaluate(devices: [low]).count, 1, "过 45 后重新武装")
+    }
+
+    /// 运行中更新覆盖表立即生效（不清空已提醒状态）。
+    func test_setOverridesTakesEffectImmediately() {
+        var engine = BatteryAlertEngine(defaultThreshold: 20)
+        let d = device("AA-BB", percent: 25)
+        _ = engine.evaluate(devices: [d])
+        XCTAssertEqual(engine.evaluate(devices: [d]).count, 0)
+        engine.setOverrides(["AA-BB": 30])
+        _ = engine.evaluate(devices: [d])
+        XCTAssertEqual(engine.evaluate(devices: [d]).count, 1, "新阈值 30 下 25% 触发")
     }
 }
 
@@ -126,22 +180,35 @@ final class ReminderSettingsStoreTests: XCTestCase {
         super.tearDown()
     }
 
-    /// 无记录时返回默认值（关 / 20% / 60s）。
+    /// 无记录时返回默认值（关 / 20% / 60s / 无单设备覆盖）。
     func test_defaultsWhenEmpty() {
         let store = ReminderSettingsStore(defaults: defaults)
         XCTAssertEqual(store.load(), ReminderSettingsState())
         XCTAssertFalse(store.load().batteryAlertsEnabled, "默认关闭（性能：不轮询）")
+        XCTAssertTrue(store.load().perDeviceThresholds.isEmpty)
     }
 
-    /// 存取往返。
+    /// 存取往返（含单设备阈值）。
     func test_roundTrip() {
         let store = ReminderSettingsStore(defaults: defaults)
         var state = ReminderSettingsState()
         state.batteryAlertsEnabled = true
         state.batteryThreshold = 30
+        state.perDeviceThresholds = ["AA-BB-CC": 45]
         state.pollIntervalSeconds = 120
         store.save(state)
         XCTAssertEqual(store.load(), state)
+    }
+
+    /// 旧版存档（无 perDeviceThresholds 字段）必须能解码，且不丢已有字段。
+    func test_legacyPayloadWithoutPerDeviceThresholds() throws {
+        let legacy = #"{"batteryAlertsEnabled":true,"batteryThreshold":25,"pollIntervalSeconds":90}"#
+        defaults.set(Data(legacy.utf8), forKey: "reminderSettings")
+        let state = ReminderSettingsStore(defaults: defaults).load()
+        XCTAssertTrue(state.batteryAlertsEnabled)
+        XCTAssertEqual(state.batteryThreshold, 25)
+        XCTAssertEqual(state.pollIntervalSeconds, 90)
+        XCTAssertTrue(state.perDeviceThresholds.isEmpty, "旧存档无单设备阈值 → 空表")
     }
 
     /// 损坏数据降级为默认值（不崩溃）。
@@ -150,5 +217,21 @@ final class ReminderSettingsStoreTests: XCTestCase {
         let store = ReminderSettingsStore(defaults: defaults)
         XCTAssertEqual(store.load(), ReminderSettingsState(),
                        "损坏 JSON 返回默认值而非崩溃")
+    }
+
+    /// threshold(for:) 取单设备覆盖，否则默认值；键归一化。
+    func test_thresholdForDeviceFallsBackAndNormalizes() {
+        var state = ReminderSettingsState()
+        state.batteryThreshold = 20
+        state.perDeviceThresholds = ["aa:bb:cc": 35]
+        XCTAssertEqual(state.threshold(for: "AA-BB-CC"), 35)
+        XCTAssertEqual(state.threshold(for: "DD-EE-FF"), 20)
+    }
+
+    /// clamped 夹到 5…95。
+    func test_thresholdClamp() {
+        XCTAssertEqual(ReminderSettingsState.clamped(0), 5)
+        XCTAssertEqual(ReminderSettingsState.clamped(200), 95)
+        XCTAssertEqual(ReminderSettingsState.clamped(30), 30)
     }
 }

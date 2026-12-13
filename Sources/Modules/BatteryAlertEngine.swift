@@ -1,69 +1,100 @@
 import Foundation
 
 /// 低电量提醒引擎（Stats checkDouble 模式）：
-/// - 「连续 consecutive 次读数 ≤ threshold」才触发（防单次抖动）
+/// - 「连续 consecutive 次读数 ≤ 该设备阈值」才触发（防单次抖动）
 /// - 触发后进入已提醒态，不再重复提醒
-/// - 回升越过 threshold + hysteresis 才重新武装（避免阈值附近反复触发）
+/// - 回升越过「该设备阈值 + hysteresis」才重新武装（避免阈值附近反复触发）
 /// - 电量 nil（读不到）的设备不参与提醒
+/// - 阈值分默认值与单设备覆盖两层（每种设备可单独设置）
 public struct BatteryAlertEngine {
+
+    /// 本轮触发的提醒：设备 + 该设备生效阈值（通知正文按它显示）。
+    public struct Trigger: Equatable {
+        public let device: BluetoothDeviceBattery
+        public let threshold: Int
+        public init(device: BluetoothDeviceBattery, threshold: Int) {
+            self.device = device
+            self.threshold = threshold
+        }
+    }
 
     /// 每设备状态：连续跌破计数 + 已提醒标记。
     private var streaks: [String: Int] = [:]
     private var alerted: [String: Bool] = [:]
 
-    public let threshold: Int
+    public let defaultThreshold: Int
     public let consecutive: Int
     public let resetHysteresis: Int
+    /// 单设备阈值覆盖（键已归一化）。
+    private var overrides: [String: Int]
 
-    public init(threshold: Int, consecutive: Int = 2, resetHysteresis: Int = 5) {
-        self.threshold = threshold
+    public init(defaultThreshold: Int, consecutive: Int = 2, resetHysteresis: Int = 5,
+                overrides: [String: Int] = [:]) {
+        self.defaultThreshold = defaultThreshold
         self.consecutive = consecutive
         self.resetHysteresis = resetHysteresis
+        self.overrides = Dictionary(uniqueKeysWithValues: overrides.map {
+            (BatteryAlertNotification.normalizedDeviceID($0.key), $0.value)
+        })
     }
 
-    /// 输入一轮设备快照，返回本轮应发提醒的设备（0 或多个）。
-    public mutating func evaluate(devices: [BluetoothDeviceBattery]) -> [BluetoothDeviceBattery] {
+    /// 指定设备的生效阈值（无覆盖则用默认值）。
+    public func threshold(for deviceID: String) -> Int {
+        overrides[BatteryAlertNotification.normalizedDeviceID(deviceID)] ?? defaultThreshold
+    }
+
+    /// 当前单设备阈值覆盖（归一化键），供运行时比对设置是否变化。
+    public var overridesSnapshot: [String: Int] { overrides }
+
+    /// 更新单设备阈值覆盖。已提醒/计数状态保留：阈值一变，下一轮立即按新阈值判定。
+    public mutating func setOverrides(_ map: [String: Int]) {
+        overrides = Dictionary(uniqueKeysWithValues: map.map {
+            (BatteryAlertNotification.normalizedDeviceID($0.key), $0.value)
+        })
+    }
+
+    /// 输入一轮设备快照，返回本轮应发提醒（0 或多个）。
+    public mutating func evaluate(devices: [BluetoothDeviceBattery]) -> [Trigger] {
         var currentIDs = Set<String>()
-        var toAlert: [BluetoothDeviceBattery] = []
+        var toAlert: [Trigger] = []
         for device in devices {
-            currentIDs.insert(device.id)
+            let key = BatteryAlertNotification.normalizedDeviceID(device.id)
+            currentIDs.insert(key)
             // 断连即清状态：重连后从零计（电量再低也要重新连续跌破才提醒）
             guard device.connected, let percent = device.batteryPercent else {
-                streaks[device.id] = nil
-                alerted[device.id] = nil
+                clearState(key)
                 continue
             }
+            let threshold = overrides[key] ?? defaultThreshold
             if percent >= threshold + resetHysteresis {
                 // 回升越线：重置并允许下次再触发
-                streaks[device.id] = 0
-                alerted[device.id] = nil
+                streaks[key] = 0
+                alerted[key] = nil
                 continue
             }
-            if alerted[device.id] == true { continue }   // 已提醒态：不再重复
+            if alerted[key] == true { continue }   // 已提醒态：不再重复
             guard percent <= threshold else { continue } // 阈值区间内不动
-            let streak = (streaks[device.id] ?? 0) + 1
-            streaks[device.id] = streak
+            let streak = (streaks[key] ?? 0) + 1
+            streaks[key] = streak
             if streak >= consecutive {
-                alerted[device.id] = true
-                streaks[device.id] = 0
-                toAlert.append(device)
+                alerted[key] = true
+                streaks[key] = 0
+                toAlert.append(Trigger(device: device, threshold: threshold))
             }
         }
-        // 快照里消失的设备（断开且未再出现在枚举里）同样清状态
-        for id in streaks.keys where !currentIDs.contains(id) {
-            streaks[id] = nil
-            alerted[id] = nil
-        }
-        for id in alerted.keys where !currentIDs.contains(id) {
-            streaks[id] = nil
-            alerted[id] = nil
-        }
+        // 快照里消失的设备同样清状态
+        for key in streaks.keys where !currentIDs.contains(key) { clearState(key) }
+        for key in alerted.keys where !currentIDs.contains(key) { clearState(key) }
         return toAlert
     }
 
     /// 设备断开后清掉它的状态（外部主动调；evaluate 内部对断连/消失设备同样清理）。
     public mutating func reset(deviceID: String) {
-        streaks[deviceID] = nil
-        alerted[deviceID] = nil
+        clearState(BatteryAlertNotification.normalizedDeviceID(deviceID))
+    }
+
+    private mutating func clearState(_ key: String) {
+        streaks[key] = nil
+        alerted[key] = nil
     }
 }

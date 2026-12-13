@@ -9,12 +9,66 @@ public extension Notification.Name {
 
 /// 提醒设置（设置 →「提醒」选项卡的数据层）。
 /// 电量提醒默认关闭——关闭时运行时不轮询蓝牙（性能设计：零开销直到用户开启）。
+///
+/// 阈值分两层：`batteryThreshold` 是默认值，`perDeviceThresholds` 按设备覆盖
+/// （键 = 归一化蓝牙地址，见 `BatteryAlertNotification.normalizedDeviceID`）。
+/// 解码对旧版本存档向后兼容：缺字段一律回落到默认值，不因升级丢配置。
 public struct ReminderSettingsState: Codable, Equatable {
+
+    /// 阈值合法区间（与滑杆/下拉可选值一致）。
+    public static let thresholdRange = 5...95
+
     public var batteryAlertsEnabled: Bool = false
+    /// 默认阈值（未单独设置阈值的设备使用）。
     public var batteryThreshold: Int = 20
+    /// 单设备阈值覆盖：归一化设备 id → 阈值。
+    public var perDeviceThresholds: [String: Int] = [:]
     public var pollIntervalSeconds: Double = 60
 
     public init() {}
+
+    /// 归一化后的单设备阈值表（键统一为大写短横线），供运行时/界面统一比对。
+    public var normalizedPerDeviceThresholds: [String: Int] {
+        Dictionary(uniqueKeysWithValues: perDeviceThresholds.map {
+            (BatteryAlertNotification.normalizedDeviceID($0.key), $0.value)
+        })
+    }
+
+    /// 指定设备是否单独设置过阈值。
+    public func hasOverride(for deviceID: String) -> Bool {
+        normalizedPerDeviceThresholds[BatteryAlertNotification.normalizedDeviceID(deviceID)] != nil
+    }
+
+    /// 指定设备的生效阈值（无覆盖则用默认值）。
+    /// 键两侧都归一化——设置可能由旧版本/外部写入（冒号、小写），不能假设已归一。
+    public func threshold(for deviceID: String) -> Int {
+        normalizedPerDeviceThresholds[BatteryAlertNotification.normalizedDeviceID(deviceID)]
+            ?? batteryThreshold
+    }
+
+    /// 阈值夹到合法区间（防越界配置让引擎「永不提醒」或「全部提醒」）。
+    public static func clamped(_ value: Int) -> Int {
+        min(max(value, thresholdRange.lowerBound), thresholdRange.upperBound)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case batteryAlertsEnabled, batteryThreshold, perDeviceThresholds, pollIntervalSeconds
+    }
+
+    /// 手写解码：旧存档没有 `perDeviceThresholds`（新增字段），必须容忍缺省；
+    /// 任一字段类型异常也不得让整份配置失效（回落默认值）。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = ReminderSettingsState()
+        batteryAlertsEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .batteryAlertsEnabled))
+            ?? defaults.batteryAlertsEnabled
+        batteryThreshold = (try? container.decodeIfPresent(Int.self, forKey: .batteryThreshold))
+            ?? defaults.batteryThreshold
+        perDeviceThresholds = (try? container.decodeIfPresent([String: Int].self, forKey: .perDeviceThresholds))
+            ?? [:]
+        pollIntervalSeconds = (try? container.decodeIfPresent(Double.self, forKey: .pollIntervalSeconds))
+            ?? defaults.pollIntervalSeconds
+    }
 }
 
 /// 提醒设置持久化（UserDefaults，键 "reminderSettings"，值编码为 JSON Data）。

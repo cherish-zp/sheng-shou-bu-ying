@@ -108,28 +108,36 @@ final class ReminderSettingsPaneTests: XCTestCase {
 
     // MARK: - 设备区展示模型（纯逻辑）
 
+    private func settings(threshold: Int = 20, overrides: [String: Int] = [:]) -> ReminderSettingsState {
+        var state = ReminderSettingsState()
+        state.batteryThreshold = threshold
+        state.perDeviceThresholds = overrides
+        return state
+    }
+
     func test_displayRows_connectedFirstSortedByNameWithLowFlag() {
         let devices = [device("鼠标", percent: nil),
                        device("AirPods Max", percent: 15),
                        device("键盘", percent: nil),
                        device("旧鼠标", connected: false)]
-        let connectedFirst = ReminderSettingsPaneView.displayRows(from: devices, threshold: 20)
-        XCTAssertEqual(connectedFirst.rows.map(\.name), ["AirPods Max", "键盘", "鼠标"], "仅已连接设备，按名称排序")
-        XCTAssertEqual(connectedFirst.summary, "另有 1 台已配对设备未列出", "未连接设备折叠进摘要")
-        XCTAssertEqual(connectedFirst.rows[0].battery, "15%")
-        XCTAssertTrue(connectedFirst.rows[0].isLow, "≤ 阈值标记为低电量")
-        XCTAssertFalse(connectedFirst.rows[1].isLow, "电量未知不算低电量")
+        let model = ReminderSettingsPaneView.displayRows(from: devices, settings: settings())
+        XCTAssertEqual(model.rows.map(\.name), ["AirPods Max", "键盘", "鼠标"], "仅已连接设备，按名称排序")
+        XCTAssertEqual(model.summary, "另有 1 台已配对设备未列出（使用默认阈值 20%）", "未连接设备折叠进摘要")
+        XCTAssertEqual(model.rows[0].battery, "15%")
+        XCTAssertTrue(model.rows[0].isLow, "≤ 阈值标记为低电量")
+        XCTAssertFalse(model.rows[1].isLow, "电量未知不算低电量")
+        XCTAssertTrue(model.rows.allSatisfy(\.usesDefaultThreshold), "未单独设置 → 都使用默认阈值")
 
         // 全部设备都已连接且放得下：无摘要
         let allConnected = ReminderSettingsPaneView.displayRows(
-            from: [device("甲", percent: 50), device("乙", percent: 60)], threshold: 20)
+            from: [device("甲", percent: 50), device("乙", percent: 60)], settings: settings())
         XCTAssertNil(allConnected.summary)
     }
 
     func test_displayRows_lowFlagBoundary() {
-        let atThreshold = ReminderSettingsPaneView.displayRows(from: [device("甲", percent: 20)], threshold: 20)
+        let atThreshold = ReminderSettingsPaneView.displayRows(from: [device("甲", percent: 20)], settings: settings())
         XCTAssertTrue(atThreshold.rows[0].isLow, "恰好等于阈值算低")
-        let above = ReminderSettingsPaneView.displayRows(from: [device("甲", percent: 21)], threshold: 20)
+        let above = ReminderSettingsPaneView.displayRows(from: [device("甲", percent: 21)], settings: settings())
         XCTAssertFalse(above.rows[0].isLow)
     }
 
@@ -137,21 +145,101 @@ final class ReminderSettingsPaneTests: XCTestCase {
     func test_displayRows_capsRowsAndSummarizesRest() {
         var devices = (1...7).map { device("在线\($0)") }
         devices += (1...3).map { device("离线\($0)", connected: false) }
-        let model = ReminderSettingsPaneView.displayRows(from: devices, threshold: 20)
+        let model = ReminderSettingsPaneView.displayRows(from: devices, settings: settings())
         XCTAssertEqual(model.rows.count, ReminderSettingsPaneView.maxVisibleDevices)
-        XCTAssertEqual(model.summary, "另有 5 台已配对设备未列出", "7 台在线截掉 2 台 + 3 台离线")
+        XCTAssertEqual(model.summary, "另有 5 台已配对设备未列出（使用默认阈值 20%）",
+                       "7 台在线截掉 2 台 + 3 台离线")
     }
 
     func test_displayRows_emptyAndAllDisconnected() {
-        let empty = ReminderSettingsPaneView.displayRows(from: [], threshold: 20)
+        let empty = ReminderSettingsPaneView.displayRows(from: [], settings: settings())
         XCTAssertTrue(empty.rows.isEmpty)
         XCTAssertNil(empty.summary)
-        let offline = ReminderSettingsPaneView.displayRows(from: [device("旧鼠标", connected: false)], threshold: 20)
+        let offline = ReminderSettingsPaneView.displayRows(
+            from: [device("旧鼠标", connected: false)], settings: settings())
         XCTAssertTrue(offline.rows.isEmpty, "未连接设备不单独占行")
-        XCTAssertEqual(offline.summary, "另有 1 台已配对设备未列出")
+        XCTAssertEqual(offline.summary, "另有 1 台已配对设备未列出（使用默认阈值 20%）")
     }
 
-    // MARK: - 渲染与布局
+    /// 单设备阈值：行内生效阈值/是否覆盖/低电量判定都按该设备自己的阈值。
+    func test_displayRows_perDeviceThresholdAppliedToRow() {
+        var devices = [device("键盘", percent: 25), device("鼠标", percent: 25)]
+        // 设备 id 用名称（测试夹具），覆盖键按归一化 id 匹配
+        devices[0] = BluetoothDeviceBattery(id: "KB-01", name: "键盘", connected: true, batteryPercent: 25)
+        devices[1] = BluetoothDeviceBattery(id: "MS-01", name: "鼠标", connected: true, batteryPercent: 25)
+        let model = ReminderSettingsPaneView.displayRows(
+            from: devices, settings: settings(threshold: 20, overrides: ["ms:01": 30]))
+        let mouse = model.rows.first { $0.name == "鼠标" }!
+        let keyboard = model.rows.first { $0.name == "键盘" }!
+        XCTAssertEqual(mouse.id, "MS-01", "行 id 归一化")
+        XCTAssertEqual(mouse.threshold, 30)
+        XCTAssertFalse(mouse.usesDefaultThreshold)
+        XCTAssertTrue(mouse.isLow, "25% ≤ 鼠标阈值 30%")
+        XCTAssertEqual(keyboard.threshold, 20)
+        XCTAssertTrue(keyboard.usesDefaultThreshold)
+        XCTAssertFalse(keyboard.isLow, "25% > 默认 20%")
+    }
+
+    /// 单设备阈值不在预设列表（旧配置 12%）时也要正确生效。
+    func test_displayRows_nonPresetThresholdStillApplied() {
+        let d = BluetoothDeviceBattery(id: "X-01", name: "旧设备", connected: true, batteryPercent: 10)
+        let model = ReminderSettingsPaneView.displayRows(
+            from: [d], settings: settings(threshold: 20, overrides: ["X-01": 12]))
+        XCTAssertEqual(model.rows[0].threshold, 12)
+        XCTAssertTrue(model.rows[0].isLow)
+    }
+
+// MARK: - 单设备阈值（UI）
+
+    /// 每行都有阈值下拉，默认项在首位；改选后立即写入单设备阈值。
+    func test_deviceRowThresholdPopupPersistsOverride() throws {
+        let pane = ReminderSettingsPaneView(store: store)
+        let devices = [BluetoothDeviceBattery(id: "KB-01", name: "键盘", connected: true, batteryPercent: 25)]
+        pane.deviceSnapshotProvider = { completion in completion(devices) }
+        let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        host.contentView = pane
+        pane.isHidden = false
+        spin()
+
+        let popup = try XCTUnwrap(find(NSPopUpButton.self, in: pane))
+        XCTAssertEqual(popup.item(at: 0)?.title, "默认 20%", "首项为默认阈值")
+        XCTAssertTrue(popup.item(at: 0)?.tag == 0)
+
+        // 选 30%
+        let index = try XCTUnwrap(popup.itemArray.firstIndex { $0.tag == 30 })
+        popup.selectItem(at: index)
+        popup.sendAction(popup.action, to: popup.target)
+        XCTAssertEqual(store.load().perDeviceThresholds["KB-01"], 30, "选中即持久化")
+        XCTAssertTrue(pane.visibleDeviceRows.first?.usesDefaultThreshold == false)
+
+        // 选回「默认」：清除覆盖
+        popup.selectItem(at: 0)
+        popup.sendAction(popup.action, to: popup.target)
+        XCTAssertNil(store.load().perDeviceThresholds["KB-01"], "选默认项即删除覆盖")
+    }
+
+    /// 单设备阈值影响低电量标红：同一 25% 电量，鼠标阈值 30 标红、键盘默认 20 不标红。
+    func test_deviceRowLowFlagFollowsPerDeviceThreshold() throws {
+        var state = ReminderSettingsState()
+        state.batteryThreshold = 20
+        state.perDeviceThresholds = ["MS-01": 30]
+        store.save(state)
+        let pane = ReminderSettingsPaneView(store: store)
+        let devices = [BluetoothDeviceBattery(id: "MS-01", name: "鼠标", connected: true, batteryPercent: 25),
+                       BluetoothDeviceBattery(id: "KB-01", name: "键盘", connected: true, batteryPercent: 25)]
+        pane.deviceSnapshotProvider = { completion in completion(devices) }
+        let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        host.contentView = pane
+        pane.isHidden = false
+        spin()
+        let rows = pane.visibleDeviceRows
+        XCTAssertEqual(rows.first { $0.name == "鼠标" }?.isLow, true)
+        XCTAssertEqual(rows.first { $0.name == "键盘" }?.isLow, false)
+    }
+
+// MARK: - 渲染与布局
 
     func test_pane_rendersRowsFromProvider() throws {
         let pane = ReminderSettingsPaneView(store: store)
@@ -164,7 +252,7 @@ final class ReminderSettingsPaneTests: XCTestCase {
         spin()
         XCTAssertEqual(pane.visibleDeviceRows.map(\.name), ["AirPods Max", "BT5.0 Mouse", "HyeKu KB1"])
         XCTAssertEqual(pane.visibleDeviceRows.map(\.battery), ["15%", "电量未知", "电量未知"])
-        XCTAssertEqual(pane.summaryText, "另有 11 台已配对设备未列出")
+        XCTAssertEqual(pane.summaryText, "另有 11 台已配对设备未列出（使用默认阈值 20%）")
     }
 
     /// 回归：设备多时内容不得溢出面板（面板无滚动条，逐台列出会顶出窗口底部）。

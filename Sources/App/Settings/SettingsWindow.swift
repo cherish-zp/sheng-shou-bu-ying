@@ -624,10 +624,16 @@ final class ReminderSettingsPaneView: NSView {
 
     /// 设备行展示模型。
     struct DeviceRowModel: Equatable {
+        /// 归一化设备 id（设置里单设备阈值的键）。
+        let id: String
         let name: String
         let battery: String
-        /// 电量 ≤ 阈值（电量未知不算低）。
+        /// 电量 ≤ 该设备阈值（电量未知不算低）。
         let isLow: Bool
+        /// 该设备生效阈值。
+        let threshold: Int
+        /// 是否使用默认阈值（未单独设置）。
+        let usesDefaultThreshold: Bool
     }
 
     /// 设备区展示模型：逐台行 + 折叠摘要。
@@ -636,17 +642,29 @@ final class ReminderSettingsPaneView: NSView {
         let summary: String?
     }
 
+    /// 单设备阈值下拉的可选值（与默认阈值滑杆范围 10…50 对齐，步长 5）。
+    static let deviceThresholdChoices = Array(stride(from: 10, through: 50, by: 5))
+
     /// 从设备快照构建展示模型（纯逻辑，便于单测）：
     /// 仅已连接设备逐台展示（未连接设备无电量价值，全部折叠进摘要），按名称排序。
-    static func displayRows(from devices: [BluetoothDeviceBattery], threshold: Int) -> DeviceListModel {
+    /// 每行的低电量判定与显示阈值都取该设备自己的生效阈值（可单独覆盖默认值）。
+    static func displayRows(from devices: [BluetoothDeviceBattery],
+                            settings: ReminderSettingsState) -> DeviceListModel {
         let connected = devices.filter(\.connected).sorted { $0.name < $1.name }
-        let rows = connected.prefix(maxVisibleDevices).map { device in
-            DeviceRowModel(name: device.name,
-                           battery: device.batteryDisplay,
-                           isLow: device.batteryPercent.map { $0 <= threshold } ?? false)
+        let rows = connected.prefix(maxVisibleDevices).map { device -> DeviceRowModel in
+            let id = BatteryAlertNotification.normalizedDeviceID(device.id)
+            let threshold = settings.threshold(for: id)
+            return DeviceRowModel(id: id,
+                                  name: device.name,
+                                  battery: device.batteryDisplay,
+                                  isLow: device.batteryPercent.map { $0 <= threshold } ?? false,
+                                  threshold: threshold,
+                                  usesDefaultThreshold: !settings.hasOverride(for: id))
         }
         let remaining = devices.count - rows.count
-        let summary = remaining > 0 ? "另有 \(remaining) 台已配对设备未列出" : nil
+        let summary = remaining > 0
+            ? "另有 \(remaining) 台已配对设备未列出（使用默认阈值 \(settings.batteryThreshold)%）"
+            : nil
         return DeviceListModel(rows: Array(rows), summary: summary)
     }
 
@@ -719,7 +737,7 @@ final class ReminderSettingsPaneView: NSView {
         thresholdValueLabel.font = .systemFont(ofSize: 12)
         thresholdValueLabel.textColor = UITheme.textSecondary
 
-        let thresholdRow = makeRow(label: "提醒阈值", controls: [thresholdSlider, thresholdValueLabel])
+        let thresholdRow = makeRow(label: "默认阈值", controls: [thresholdSlider, thresholdValueLabel])
         let alertStack = NSStackView(views: [makeRow(label: "提醒开关", controls: [batterySwitch]),
                                              thresholdRow])
         alertStack.orientation = .vertical
@@ -728,7 +746,7 @@ final class ReminderSettingsPaneView: NSView {
         alertStack.translatesAutoresizingMaskIntoConstraints = false
         let alertBox = makeGroupBox(title: "电量提醒", content: alertStack)
 
-        let alertHint = NSTextField(labelWithString: "连续两次读数低于阈值才提醒；回升到阈值 +5% 以上后恢复提醒。")
+        let alertHint = NSTextField(labelWithString: "连续两次读数低于阈值才提醒；回升到阈值 +5% 以上后恢复提醒。可在下方为每台设备单独设置阈值。")
         alertHint.font = .systemFont(ofSize: 11)
         alertHint.textColor = UITheme.textSecondary
 
@@ -750,8 +768,16 @@ final class ReminderSettingsPaneView: NSView {
         deviceListStack.addArrangedSubview(devicePlaceholder)
         let deviceBox = makeGroupBox(title: "设备电量", content: deviceListStack)
 
+        // 说明：第三方 BLE 鼠标/键盘的电量由 macOS 独占读取（系统 UI 走私有 ATT 通道），
+        // 第三方 App 拿不到——如实说明，避免用户以为是本功能故障。
+        let deviceHint = NSTextField(labelWithString: "第三方蓝牙鼠标/键盘的电量由 macOS 独占读取，本功能暂无法显示（AirPods 等 Apple 设备正常）。")
+        deviceHint.font = .systemFont(ofSize: 11)
+        deviceHint.textColor = UITheme.textSecondary
+        deviceHint.lineBreakMode = .byWordWrapping
+        deviceHint.maximumNumberOfLines = 2
+
         let stack = NSStackView(views: [titleLabel, hintLabel, alertBox, alertHint,
-                                        authHintLabel, deviceBox])
+                                        authHintLabel, deviceBox, deviceHint])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -880,8 +906,8 @@ final class ReminderSettingsPaneView: NSView {
             deviceListStack.removeArrangedSubview(subview)
             subview.removeFromSuperview()
         }
-        let model = Self.displayRows(from: devices,
-                                     threshold: max(1, min(99, store.load().batteryThreshold)))
+        let settings = store.load()
+        let model = Self.displayRows(from: devices, settings: settings)
         visibleDeviceRows = model.rows
         summaryText = model.summary
 
@@ -903,7 +929,8 @@ final class ReminderSettingsPaneView: NSView {
             let batteryLabel = NSTextField(labelWithString: row.battery)
             batteryLabel.font = .systemFont(ofSize: 12)
             batteryLabel.textColor = row.isLow ? .systemRed : UITheme.textSecondary
-            let rowStack = NSStackView(views: [nameLabel, batteryLabel])
+            let thresholdPopup = makeThresholdPopup(row: row, defaultThreshold: settings.batteryThreshold)
+            let rowStack = NSStackView(views: [nameLabel, batteryLabel, thresholdPopup])
             rowStack.orientation = .horizontal
             rowStack.alignment = .centerY
             rowStack.spacing = 12
@@ -915,5 +942,49 @@ final class ReminderSettingsPaneView: NSView {
             summaryLabel.textColor = UITheme.textSecondary
             deviceListStack.addArrangedSubview(summaryLabel)
         }
+    }
+
+    // MARK: - 单设备阈值
+
+    /// 单设备阈值下拉：第一项「默认」= 清除覆盖；其余为具体阈值。
+    /// tag：0 = 使用默认阈值，其余 = 阈值百分比（便于动作里区分）。
+    private func makeThresholdPopup(row: DeviceRowModel, defaultThreshold: Int) -> NSPopUpButton {
+        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        popup.identifier = NSUserInterfaceItemIdentifier(row.id)
+        popup.target = self
+        popup.action = #selector(deviceThresholdChanged(_:))
+        popup.font = .systemFont(ofSize: 12)
+        popup.addItem(withTitle: "默认 \(defaultThreshold)%")
+        popup.lastItem?.tag = 0
+        for value in Self.deviceThresholdChoices {
+            popup.addItem(withTitle: "\(value)%")
+            popup.lastItem?.tag = value
+        }
+        if row.usesDefaultThreshold {
+            popup.selectItem(withTag: 0)
+        } else if let item = popup.itemArray.first(where: { $0.tag == row.threshold }) {
+            popup.select(item)
+        } else {
+            // 旧配置里的非预设值（如 12%）：临时补一项，避免下拉显示错位
+            popup.addItem(withTitle: "\(row.threshold)%")
+            popup.lastItem?.tag = row.threshold
+            popup.select(popup.lastItem)
+        }
+        popup.widthAnchor.constraint(equalToConstant: 96).isActive = true
+        return popup
+    }
+
+    /// 单设备阈值变更：立即持久化并重绘（低电量标红/摘要按新阈值）。
+    @objc private func deviceThresholdChanged(_ sender: NSPopUpButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        let tag = sender.selectedItem?.tag ?? 0
+        persist { state in
+            if tag == 0 {
+                state.perDeviceThresholds[id] = nil
+            } else {
+                state.perDeviceThresholds[id] = ReminderSettingsState.clamped(tag)
+            }
+        }
+        refreshDevices()
     }
 }
