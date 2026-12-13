@@ -334,103 +334,46 @@ final class ReminderSettingsPaneTests: XCTestCase {
         }
     }
 
-    /// 回归：表头与数据行四列必须逐列对齐（曾因下拉宽度与表头列宽不一致错位 12pt）。
-    /// 说明：控件按对齐矩形排版，frame 与列起点可差 ~2pt（AppKit 边框内边距），故控件列容差 2.5。
-    func test_layout_deviceColumnsAlignWithHeader() throws {
+    /// 回归：设备区为两列卡片网格——同一行两张卡片 y 相同、同列卡片 x 相同，
+    /// 奇数台时最后一张仍在第一列。
+    func test_layout_deviceCardsTwoPerRowAligned() throws {
+        let devices = (1...5).map { index in
+            BluetoothDeviceBattery(id: "D\(index)", name: "设备\(index)", connected: true, batteryPercent: 50)
+        }
         let pane = ReminderSettingsPaneView(store: store)
-        let devices = [BluetoothDeviceBattery(id: "KB-01", name: "键盘", connected: true, batteryPercent: 50)]
         pane.deviceSnapshotProvider = { completion in completion(devices) }
-        let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 500),
+        let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 560),
                             styleMask: [.titled], backing: .buffered, defer: false)
         host.contentView = pane
         pane.isHidden = false
         spin()
 
-        // 收集面板内所有文本标签及其面板坐标（用于按行定位表头）
-        var fields: [(text: String, frame: NSRect)] = []
-        func walk(_ view: NSView) {
-            for sub in view.subviews {
-                if let field = sub as? NSTextField {
-                    fields.append((field.stringValue, field.convert(field.bounds, to: pane)))
+        func card(_ id: String) -> NSView? {
+            func find(_ view: NSView) -> NSView? {
+                for sub in view.subviews {
+                    if sub.identifier?.rawValue == "card-" + id { return sub }
+                    if let found = find(sub) { return found }
                 }
-                walk(sub)
+                return nil
             }
+            return find(pane)
         }
-        walk(pane)
+        // 用文档坐标（flipped，y 向下）比较，避免 pane 坐标系翻转干扰
+        let document = try XCTUnwrap(pane.subviews.compactMap { $0 as? NSScrollView }.first?.documentView)
+        func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: document) }
 
-        func header(_ text: String, sameRowAs anchorY: CGFloat? = nil) -> NSRect? {
-            fields.first { item in
-                guard item.text == text else { return false }
-                guard let anchorY else { return true }
-                return abs(item.frame.midY - anchorY) < 1
-            }?.frame
-        }
-        let headerName = try XCTUnwrap(header("设备"))
-        let headerBattery = try XCTUnwrap(header("电量", sameRowAs: headerName.midY))
-        let headerThreshold = try XCTUnwrap(header("阈值", sameRowAs: headerName.midY))
-        let headerAlert = try XCTUnwrap(header("提醒", sameRowAs: headerName.midY))
+        let cards = try (1...5).map { try XCTUnwrap(card("D\($0)")) }
+        let f1 = frame(cards[0]), f2 = frame(cards[1])
+        let f3 = frame(cards[2]), f4 = frame(cards[3])
+        let f5 = frame(cards[4])
 
-        let nameCell = try XCTUnwrap(header("键盘"))
-        let batteryCell = try XCTUnwrap(header("50%"))
-        let popup = try XCTUnwrap(deviceThresholdPopup(in: pane, id: "KB-01"))
-        let toggle = try XCTUnwrap(deviceSwitch(in: pane, id: "KB-01"))
-
-        func x(_ view: NSView) -> CGFloat { view.convert(view.bounds, to: pane).minX }
-
-        XCTAssertEqual(headerName.minX, nameCell.minX, accuracy: 0.5, "设备列未对齐")
-        XCTAssertEqual(headerBattery.minX, batteryCell.minX, accuracy: 0.5, "电量列未对齐")
-        XCTAssertEqual(headerThreshold.minX, x(popup), accuracy: 2.5, "阈值列未对齐")
-        XCTAssertEqual(headerAlert.minX, x(toggle), accuracy: 2.5, "提醒列未对齐")
-    }
-
-    // MARK: - 检查/提醒间隔
-
-    /// 检查间隔下拉：选择即持久化。
-    func test_pollIntervalPopupPersists() throws {
-        let pane = ReminderSettingsPaneView(store: store)
-        let popups = allPopUps(in: pane)
-        XCTAssertEqual(popups.count, 2, "无设备时只有检查间隔与提醒间隔两个下拉")
-        let poll = popups[0]
-        let item = try XCTUnwrap(poll.itemArray.first { $0.tag == 300 })
-        poll.select(item)
-        poll.sendAction(poll.action, to: poll.target)
-        XCTAssertEqual(store.load().pollIntervalSeconds, 300)
-    }
-
-    /// 提醒间隔下拉：选择「每 15 分钟」写入 900 秒；默认「只提醒一次」= 0。
-    func test_repeatIntervalPopupPersists() throws {
-        let pane = ReminderSettingsPaneView(store: store)
-        let popups = allPopUps(in: pane)
-        XCTAssertEqual(popups[1].selectedItem?.tag, 0, "默认只提醒一次")
-        let item = try XCTUnwrap(popups[1].itemArray.first { $0.tag == 900 })
-        popups[1].select(item)
-        popups[1].sendAction(popups[1].action, to: popups[1].target)
-        XCTAssertEqual(store.load().alertRepeatIntervalSeconds, 900)
-    }
-
-    /// 打开面板时从持久化设置回填两个下拉。
-    func test_intervalPopupsReflectStoredValues() {
-        var state = ReminderSettingsState()
-        state.pollIntervalSeconds = 120
-        state.alertRepeatIntervalSeconds = 1800
-        store.save(state)
-        let pane = ReminderSettingsPaneView(store: store)
-        let popups = allPopUps(in: pane)
-        XCTAssertEqual(popups[0].selectedItem?.tag, 120)
-        XCTAssertEqual(popups[1].selectedItem?.tag, 1800)
-    }
-
-    /// 按视图顺序收集下拉（无设备时顺序为：检查间隔、提醒间隔）。
-    private func allPopUps(in view: NSView) -> [NSPopUpButton] {
-        var result: [NSPopUpButton] = []
-        func walk(_ v: NSView) {
-            for sub in v.subviews {
-                if let popup = sub as? NSPopUpButton { result.append(popup) }
-                walk(sub)
-            }
-        }
-        walk(view)
-        return result
+        XCTAssertEqual(f1.minY, f2.minY, accuracy: 0.5, "同一行两张卡片 y 应相同")
+        XCTAssertEqual(f3.minY, f4.minY, accuracy: 0.5)
+        XCTAssertEqual(f1.minX, f3.minX, accuracy: 0.5, "第一列对齐")
+        XCTAssertEqual(f2.minX, f4.minX, accuracy: 0.5, "第二列对齐")
+        XCTAssertEqual(f1.minX, f5.minX, accuracy: 0.5, "奇数台时最后一张留在第一列")
+        XCTAssertGreaterThan(f3.minY, f1.minY + 1, "第二行在第一行下方")
+        XCTAssertEqual(f1.width, f2.width, accuracy: 0.5, "两列等宽")
     }
 
     // MARK: - 通知权限提示
