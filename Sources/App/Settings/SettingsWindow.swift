@@ -651,9 +651,6 @@ final class ReminderSettingsPaneView: NSView {
         let summary: String?
     }
 
-    /// 单设备阈值下拉的可选值（与默认阈值滑杆范围 10…50 对齐，步长 5）。
-    static let deviceThresholdChoices = Array(stride(from: 10, through: 50, by: 5))
-
     /// 检查间隔可选值（秒）：多久读一次设备电量。
     static let pollIntervalChoices: [(title: String, seconds: Double)] = [
         ("30 秒", 30), ("1 分钟", 60), ("2 分钟", 120), ("5 分钟", 300), ("10 分钟", 600),
@@ -692,12 +689,6 @@ final class ReminderSettingsPaneView: NSView {
         }
         return DeviceListModel(rows: rows, summary: nil)
     }
-
-    /// 设备行四列固定宽度：名称 | 电量 | 阈值 | 提醒（保证逐行对齐）
-    static let nameColumnWidth: CGFloat = 170
-    static let batteryColumnWidth: CGFloat = 64
-    static let thresholdColumnWidth: CGFloat = 84
-    static let switchColumnWidth: CGFloat = 40
 
     private let thresholdSlider: NSSlider
     private let thresholdValueLabel = NSTextField(labelWithString: "")
@@ -1087,99 +1078,80 @@ final class ReminderSettingsPaneView: NSView {
         }
     }
 
-    /// 单台设备卡片（两列网格的一格）：上行 名称 + 提醒开关，下行 电量 + 阈值下拉。
+    /// 单台设备卡片（两列网格的一格）：单行「名称 | 电量 | 阈值 | 步进器 | 提醒开关」。
+    /// 背景使用皮肤卡片色（SkinStore 驱动）——不要叠加 alpha，否则在彩色主题上发白。
     private func makeDeviceCard(_ row: DeviceRowModel, defaultThreshold: Int) -> NSView {
         let nameLabel = NSTextField(labelWithString: row.name)
-        nameLabel.font = .systemFont(ofSize: 13)
+        nameLabel.font = .systemFont(ofSize: 12)
         nameLabel.textColor = row.connected ? UITheme.textPrimary : UITheme.textSecondary
         nameLabel.lineBreakMode = .byTruncatingMiddle
         nameLabel.toolTip = row.name
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        let batteryLabel = NSTextField(labelWithString: row.battery)
+        batteryLabel.font = .systemFont(ofSize: 11)
+        batteryLabel.textColor = row.isLow ? .systemRed
+            : (row.connected ? UITheme.textPrimary : UITheme.textSecondary)
+        batteryLabel.alignment = .right
+        batteryLabel.toolTip = row.batteryDetail
+        batteryLabel.widthAnchor.constraint(equalToConstant: 46).isActive = true
+
+        // 阈值直接显示数值（不再用下拉）：小步进器调整，调回默认值即恢复跟随默认阈值
+        let thresholdLabel = NSTextField(labelWithString: "\(row.threshold)%")
+        thresholdLabel.font = .systemFont(ofSize: 11)
+        thresholdLabel.textColor = UITheme.textSecondary
+        thresholdLabel.alignment = .right
+        thresholdLabel.widthAnchor.constraint(equalToConstant: 30).isActive = true
+
+        let stepper = NSStepper()
+        stepper.controlSize = .mini
+        stepper.minValue = Double(ReminderSettingsState.thresholdRange.lowerBound)
+        stepper.maxValue = Double(ReminderSettingsState.thresholdRange.upperBound)
+        stepper.increment = 5
+        stepper.integerValue = row.threshold
+        stepper.identifier = NSUserInterfaceItemIdentifier(row.id)
+        stepper.target = self
+        stepper.action = #selector(deviceThresholdStepperChanged(_:))
+        stepper.toolTip = row.usesDefaultThreshold
+            ? "该设备阈值（默认 \(defaultThreshold)%）；调整后单独生效，调回 \(defaultThreshold)% 即恢复默认"
+            : "该设备阈值（已单独设置）；调回 \(defaultThreshold)% 即恢复默认"
+        stepper.widthAnchor.constraint(equalToConstant: 16).isActive = true
+
         // 每台设备独立的提醒开关（默认关）；未连接设备无法监控，禁用并说明原因
         let alertSwitch = NSSwitch()
-        alertSwitch.controlSize = .small
+        alertSwitch.controlSize = .mini
         alertSwitch.state = row.alertEnabled ? .on : .off
         alertSwitch.identifier = NSUserInterfaceItemIdentifier(row.id)
         alertSwitch.target = self
         alertSwitch.action = #selector(deviceAlertToggled(_:))
         alertSwitch.isEnabled = row.connected
         alertSwitch.toolTip = row.connected ? "开启后该设备电量低于阈值时通知" : "设备未连接，连接后可开启提醒"
-        alertSwitch.widthAnchor.constraint(equalToConstant: 38).isActive = true
 
-        let topRow = NSStackView(views: [nameLabel, alertSwitch])
-        topRow.orientation = .horizontal
-        topRow.alignment = .centerY
-        topRow.spacing = 8
-
-        let batteryLabel = NSTextField(labelWithString: row.battery)
-        batteryLabel.font = .systemFont(ofSize: 12)
-        batteryLabel.textColor = row.isLow ? .systemRed
-            : (row.connected ? UITheme.textPrimary : UITheme.textSecondary)
-        batteryLabel.toolTip = row.batteryDetail
-        batteryLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-
-        let thresholdPopup = makeThresholdPopup(row: row, defaultThreshold: defaultThreshold)
-        let bottomRow = NSStackView(views: [batteryLabel, thresholdPopup])
-        bottomRow.orientation = .horizontal
-        bottomRow.alignment = .centerY
-        bottomRow.spacing = 8
-
-        let card = NSStackView(views: [topRow, bottomRow])
-        card.orientation = .vertical
-        card.alignment = .leading
-        card.spacing = 6
-        card.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
+        let card = NSStackView(views: [nameLabel, batteryLabel, thresholdLabel, stepper, alertSwitch])
+        card.orientation = .horizontal
+        card.alignment = .centerY
+        card.spacing = 5
+        card.edgeInsets = NSEdgeInsets(top: 6, left: 9, bottom: 6, right: 9)
         card.identifier = NSUserInterfaceItemIdentifier("card-" + row.id)
         card.wantsLayer = true
-        card.layer?.backgroundColor = UITheme.cardBackground.withAlphaComponent(0.45).cgColor
+        // 皮肤卡片色（白 12% 等，由当前皮肤决定）；不要再叠加 alpha
+        card.layer?.backgroundColor = UITheme.cardBackground.cgColor
         card.layer?.cornerRadius = 8
-        // 两行撑满卡片内容宽度（含 10pt 左右内边距）
-        topRow.widthAnchor.constraint(equalTo: card.widthAnchor, constant: -20).isActive = true
-        bottomRow.widthAnchor.constraint(equalTo: card.widthAnchor, constant: -20).isActive = true
         return card
     }
 
     // MARK: - 单设备阈值
 
-    /// 单设备阈值下拉：第一项「默认」= 清除覆盖；其余为具体阈值。
-    /// tag：0 = 使用默认阈值，其余 = 阈值百分比（便于动作里区分）。
-    private func makeThresholdPopup(row: DeviceRowModel, defaultThreshold: Int) -> NSPopUpButton {
-        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-        popup.identifier = NSUserInterfaceItemIdentifier(row.id)
-        popup.target = self
-        popup.action = #selector(deviceThresholdChanged(_:))
-        popup.font = .systemFont(ofSize: 12)
-        popup.addItem(withTitle: "默认 \(defaultThreshold)%")
-        popup.lastItem?.tag = 0
-        for value in Self.deviceThresholdChoices {
-            popup.addItem(withTitle: "\(value)%")
-            popup.lastItem?.tag = value
-        }
-        if row.usesDefaultThreshold {
-            popup.selectItem(withTag: 0)
-        } else if let item = popup.itemArray.first(where: { $0.tag == row.threshold }) {
-            popup.select(item)
-        } else {
-            // 旧配置里的非预设值（如 12%）：临时补一项，避免下拉显示错位
-            popup.addItem(withTitle: "\(row.threshold)%")
-            popup.lastItem?.tag = row.threshold
-            popup.select(popup.lastItem)
-        }
-        // 与表头列宽一致：列宽不一致会让右侧开关列错位（实测差 12pt）
-        popup.widthAnchor.constraint(equalToConstant: Self.thresholdColumnWidth).isActive = true
-        return popup
-    }
-
-    /// 单设备阈值变更：立即持久化并重绘（低电量标红/摘要按新阈值）。
-    @objc private func deviceThresholdChanged(_ sender: NSPopUpButton) {
+    /// 单设备阈值步进器：写入覆盖；调回默认阈值即删除覆盖（恢复跟随默认）。
+    @objc private func deviceThresholdStepperChanged(_ sender: NSStepper) {
         guard let id = sender.identifier?.rawValue else { return }
-        let tag = sender.selectedItem?.tag ?? 0
+        let value = ReminderSettingsState.clamped(sender.integerValue)
+        let defaultThreshold = store.load().batteryThreshold
         persist { state in
-            if tag == 0 {
+            if value == defaultThreshold {
                 state.perDeviceThresholds[id] = nil
             } else {
-                state.perDeviceThresholds[id] = ReminderSettingsState.clamped(tag)
+                state.perDeviceThresholds[id] = value
             }
         }
         refreshDevices()

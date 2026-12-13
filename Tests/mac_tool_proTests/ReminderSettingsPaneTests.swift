@@ -193,8 +193,8 @@ final class ReminderSettingsPaneTests: XCTestCase {
 
 // MARK: - 单设备阈值（UI）
 
-    /// 每行都有阈值下拉，默认项在首位；改选后立即写入单设备阈值。
-    func test_deviceRowThresholdPopupPersistsOverride() throws {
+    /// 每行阈值直接显示数值 + 小步进器：调整即写入覆盖；调回默认值即删除覆盖。
+    func test_deviceRowThresholdStepperPersistsOverride() throws {
         let pane = ReminderSettingsPaneView(store: store)
         let devices = [BluetoothDeviceBattery(id: "KB-01", name: "键盘", connected: true, batteryPercent: 25)]
         pane.deviceSnapshotProvider = { completion in completion(devices) }
@@ -204,21 +204,19 @@ final class ReminderSettingsPaneTests: XCTestCase {
         pane.isHidden = false
         spin()
 
-        let popup = try XCTUnwrap(deviceThresholdPopup(in: pane, id: "KB-01"))
-        XCTAssertEqual(popup.item(at: 0)?.title, "默认 20%", "首项为默认阈值")
-        XCTAssertTrue(popup.item(at: 0)?.tag == 0)
+        let stepper = try XCTUnwrap(findStepper(in: pane, id: "KB-01"))
+        XCTAssertEqual(stepper.integerValue, 20, "初始跟随默认阈值")
+        XCTAssertEqual(stepper.increment, 5)
 
-        // 选 30%
-        let index = try XCTUnwrap(popup.itemArray.firstIndex { $0.tag == 30 })
-        popup.selectItem(at: index)
-        popup.sendAction(popup.action, to: popup.target)
-        XCTAssertEqual(store.load().perDeviceThresholds["KB-01"], 30, "选中即持久化")
-        XCTAssertTrue(pane.visibleDeviceRows.first?.usesDefaultThreshold == false)
+        stepper.integerValue = 30
+        stepper.sendAction(stepper.action, to: stepper.target)
+        XCTAssertEqual(store.load().perDeviceThresholds["KB-01"], 30, "调整即持久化")
+        XCTAssertFalse(pane.visibleDeviceRows.first?.usesDefaultThreshold ?? true)
 
-        // 选回「默认」：清除覆盖
-        popup.selectItem(at: 0)
-        popup.sendAction(popup.action, to: popup.target)
-        XCTAssertNil(store.load().perDeviceThresholds["KB-01"], "选默认项即删除覆盖")
+        // 调回默认值：删除覆盖，恢复跟随默认
+        stepper.integerValue = 20
+        stepper.sendAction(stepper.action, to: stepper.target)
+        XCTAssertNil(store.load().perDeviceThresholds["KB-01"], "调回默认值即删除覆盖")
     }
 
     /// 单设备阈值影响低电量标红：同一 25% 电量，鼠标阈值 30 标红、键盘默认 20 不标红。
@@ -458,11 +456,11 @@ final class ReminderSettingsPaneTests: XCTestCase {
         XCTAssertEqual(toggle.state, .off)
     }
 
-    /// 按 id 找设备行上的阈值下拉（行内控件以归一化设备 id 作为 identifier）。
-    private func deviceThresholdPopup(in view: NSView, id: String) -> NSPopUpButton? {
+    /// 按 id 找设备行上的阈值步进器（行内控件以归一化设备 id 作为 identifier）。
+    private func findStepper(in view: NSView, id: String) -> NSStepper? {
         for sub in view.subviews {
-            if let popup = sub as? NSPopUpButton, popup.identifier?.rawValue == id { return popup }
-            if let found = deviceThresholdPopup(in: sub, id: id) { return found }
+            if let stepper = sub as? NSStepper, stepper.identifier?.rawValue == id { return stepper }
+            if let found = findStepper(in: sub, id: id) { return found }
         }
         return nil
     }
