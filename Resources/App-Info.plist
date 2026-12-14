@@ -17,19 +17,18 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.3</string>
+	<string>1.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>4</string>
+	<string>5</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>LSUIElement</key>
 	<false/>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>录屏功能需要访问麦克风以录制您的解说声音。</string>
-	<!-- 蓝牙电量提醒：IOBluetooth 属 TCC 隐私保护 API，缺少本键时系统会直接终止进程 -->
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>提醒功能需要读取已连接蓝牙设备的电量，以便在电量过低时通知您。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>录屏功能需要访问麦克风以录制您的解说声音。</string>
 </dict>
 </plist>
