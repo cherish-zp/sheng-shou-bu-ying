@@ -637,6 +637,8 @@ final class ReminderSettingsPaneView: NSView {
         let isLow: Bool
         /// 该设备生效阈值。
         let threshold: Int
+        /// 阈值列显示文案：`≤26%`（已连接）/ `—`（未连接，阈值无意义）。
+        let thresholdDisplay: String
         /// 是否使用默认阈值（未单独设置）。
         let usesDefaultThreshold: Bool
         let connected: Bool
@@ -682,6 +684,7 @@ final class ReminderSettingsPaneView: NSView {
                 batteryDetail: device.connected ? device.batteryDisplay : "未连接",
                 isLow: device.connected && (device.batteryPercent.map { $0 <= threshold } ?? false),
                 threshold: threshold,
+                thresholdDisplay: device.connected ? "≤\(threshold)%" : "—",
                 usesDefaultThreshold: !settings.hasOverride(for: id),
                 connected: device.connected,
                 alertEnabled: settings.isAlertEnabled(for: id))
@@ -744,7 +747,7 @@ final class ReminderSettingsPaneView: NSView {
         titleLabel.font = .systemFont(ofSize: 20, weight: .semibold)
         titleLabel.textColor = UITheme.textPrimary
 
-        let hintLabel = NSTextField(labelWithString: "设备电量低于阈值时弹出系统通知。")
+        let hintLabel = NSTextField(labelWithString: "低于阈值时弹出系统通知")
         hintLabel.font = .systemFont(ofSize: 12)
         hintLabel.textColor = UITheme.textSecondary
 
@@ -803,7 +806,7 @@ final class ReminderSettingsPaneView: NSView {
         settingsRow.spacing = 6
         let alertBox = makeGroupBox(title: "电量提醒", content: settingsRow)
 
-        let alertHint = NSTextField(labelWithString: "在下方为每台设备开启提醒并设置阈值；连续两次低于阈值才提醒，回升到阈值 +5% 以上后恢复。")
+        let alertHint = NSTextField(labelWithString: "连续两次低于阈值才提醒，回升 5% 后恢复")
         alertHint.font = .systemFont(ofSize: 11)
         alertHint.textColor = UITheme.textSecondary
 
@@ -831,7 +834,7 @@ final class ReminderSettingsPaneView: NSView {
         let pageRow = makeRow(label: "页面读取", controls: [systemPageSwitch, systemPageStatusLabel])
         // 说明压缩为一行：最小窗口（680×460）下开关必须留在首屏，否则会被
         // 设备列表顶出可视区（实测被滚出视野后用户看不到开关状态）。
-        let pageHint = NSTextField(labelWithString: "实验性：从系统设置蓝牙页读取第三方设备电量（会常驻一个移出屏幕的系统设置窗口，仅读文本）。")
+        let pageHint = NSTextField(labelWithString: "实验性 · 从系统蓝牙页读取第三方设备电量，需常驻一个隐藏的系统设置窗口")
         pageHint.font = .systemFont(ofSize: 11)
         pageHint.textColor = UITheme.textSecondary
         pageHint.lineBreakMode = .byTruncatingTail
@@ -852,7 +855,8 @@ final class ReminderSettingsPaneView: NSView {
                                         authHintLabel, pageRow, pageHint, deviceBox])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 12
+        // 组间 16 / 组内 8：分组关系比同组元素关系更松
+        stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         // 设备多时（实测本机 14 台）内容必然超过面板高度：整体放进滚动视图，
@@ -899,7 +903,10 @@ final class ReminderSettingsPaneView: NSView {
         box.title = title
         box.fillColor = .clear
         box.borderColor = UITheme.hairline
-        (box.titleCell as? NSTextFieldCell)?.textColor = UITheme.textSecondary
+        if let titleCell = box.titleCell as? NSTextFieldCell {
+            titleCell.textColor = UITheme.textSecondary
+            titleCell.font = .systemFont(ofSize: 13, weight: .semibold)
+        }
         box.contentView = content
         NSLayoutConstraint.activate([
             box.topAnchor.constraint(equalTo: content.topAnchor, constant: -26),
@@ -939,7 +946,8 @@ final class ReminderSettingsPaneView: NSView {
     private func updateSystemPageStatusLabel() {
         let on = systemPageSwitch.state == .on
         systemPageStatusLabel.stringValue = on ? "已开启" : "未开启"
-        systemPageStatusLabel.textColor = on ? .controlAccentColor : UITheme.textSecondary
+        // 强调蓝只留给开关本身；状态文字保持次级灰（避免同屏多个蓝色焦点）
+        systemPageStatusLabel.textColor = UITheme.textSecondary
     }
 
     private func persist(mutate: (inout ReminderSettingsState) -> Void) {
@@ -1086,21 +1094,23 @@ final class ReminderSettingsPaneView: NSView {
         nameLabel.toolTip = row.name
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        // 读数样式：等宽数字，右对齐成一列；低于阈值用琥珀（语义色收敛，不用纯红）
         let batteryLabel = NSTextField(labelWithString: row.battery)
-        batteryLabel.font = .systemFont(ofSize: 11)
-        batteryLabel.textColor = row.isLow ? .systemRed
+        batteryLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        batteryLabel.textColor = row.isLow ? UITheme.warning
             : (row.connected ? UITheme.textPrimary : UITheme.textSecondary)
         batteryLabel.alignment = .right
         batteryLabel.toolTip = row.batteryDetail
-        batteryLabel.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        batteryLabel.widthAnchor.constraint(equalToConstant: 40).isActive = true
 
-        // 阈值直接显示数值（不再用下拉）：小步进器调整，调回默认值即恢复跟随默认阈值
-        let thresholdLabel = NSTextField(labelWithString: "\(row.threshold)%")
-        thresholdLabel.font = .systemFont(ofSize: 11)
+        // 阈值显示为「读数 / 门槛」的写法（≤26%），与电量并排即可自解释
+        let thresholdLabel = NSTextField(labelWithString: row.thresholdDisplay)
+        thresholdLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         thresholdLabel.textColor = UITheme.textSecondary
         thresholdLabel.alignment = .right
-        thresholdLabel.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        thresholdLabel.widthAnchor.constraint(equalToConstant: 32).isActive = true
 
+        // 步进器只给已连接设备（未连接行阈值显示「—」，无可调项，也减少控件噪音）
         let stepper = NSStepper()
         stepper.controlSize = .mini
         stepper.minValue = Double(ReminderSettingsState.thresholdRange.lowerBound)
@@ -1114,8 +1124,10 @@ final class ReminderSettingsPaneView: NSView {
             ? "该设备阈值（默认 \(defaultThreshold)%）；调整后单独生效，调回 \(defaultThreshold)% 即恢复默认"
             : "该设备阈值（已单独设置）；调回 \(defaultThreshold)% 即恢复默认"
         stepper.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        stepper.isHidden = !row.connected
 
         // 每台设备独立的提醒开关（默认关）；未连接设备无法监控，禁用并说明原因
+        // 用 mini 尺寸：两列网格里要给设备名留出宽度（780 窗口下名称列仅 ~100pt）
         let alertSwitch = ThemedSwitch(style: .mini)
         alertSwitch.state = row.alertEnabled ? .on : .off
         alertSwitch.identifier = NSUserInterfaceItemIdentifier(row.id)
@@ -1123,17 +1135,22 @@ final class ReminderSettingsPaneView: NSView {
         alertSwitch.action = #selector(deviceAlertToggled(_:))
         alertSwitch.isEnabled = row.connected
         alertSwitch.toolTip = row.connected ? "开启后该设备电量低于阈值时通知" : "设备未连接，连接后可开启提醒"
+        alertSwitch.widthAnchor.constraint(equalToConstant: 30).isActive = true
 
         let card = NSStackView(views: [nameLabel, batteryLabel, thresholdLabel, stepper, alertSwitch])
         card.orientation = .horizontal
         card.alignment = .centerY
-        card.spacing = 5
-        card.edgeInsets = NSEdgeInsets(top: 6, left: 9, bottom: 6, right: 9)
+        card.spacing = 4
+        card.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
         card.identifier = NSUserInterfaceItemIdentifier("card-" + row.id)
         card.wantsLayer = true
-        // 皮肤卡片色（白 12% 等，由当前皮肤决定）；不要再叠加 alpha
-        card.layer?.backgroundColor = UITheme.cardBackground.cgColor
-        card.layer?.cornerRadius = 8
+        // 亮紫背景上白 12% 读不出网格：改为压暗表面 + hairline 描边，深度靠表面层级
+        card.layer?.backgroundColor = (UITheme.prefersDark
+            ? NSColor.black.withAlphaComponent(0.16)
+            : NSColor.white.withAlphaComponent(0.72)).cgColor
+        card.layer?.cornerRadius = 10
+        card.layer?.borderWidth = 1
+        card.layer?.borderColor = UITheme.hairline.cgColor
         return card
     }
 

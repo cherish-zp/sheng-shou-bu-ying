@@ -128,7 +128,9 @@ final class ReminderSettingsPaneTests: XCTestCase {
         XCTAssertEqual(model.rows[0].battery, "15%")
         XCTAssertTrue(model.rows[0].isLow, "≤ 阈值标记为低电量")
         XCTAssertFalse(model.rows[1].isLow, "电量未知不算低电量")
+        XCTAssertEqual(model.rows[0].thresholdDisplay, "≤20%", "阈值以读数样式显示")
         XCTAssertEqual(model.rows[3].battery, "未连接")
+        XCTAssertEqual(model.rows[3].thresholdDisplay, "—", "未连接设备阈值显示为破折号")
         XCTAssertFalse(model.rows[3].connected)
         XCTAssertFalse(model.rows[3].isLow, "未连接不算低电量")
         XCTAssertTrue(model.rows.allSatisfy(\.usesDefaultThreshold), "未单独设置 → 都使用默认阈值")
@@ -454,6 +456,8 @@ final class ReminderSettingsPaneTests: XCTestCase {
         let toggle = try XCTUnwrap(deviceSwitch(in: pane, id: "OLD-01"))
         XCTAssertFalse(toggle.isEnabled, "未连接设备不能开启提醒")
         XCTAssertEqual(toggle.state, .off)
+        XCTAssertTrue(try XCTUnwrap(findStepper(in: pane, id: "OLD-01")).isHidden,
+                      "未连接设备不显示阈值步进器")
     }
 
     /// 按 id 找设备行上的阈值步进器（行内控件以归一化设备 id 作为 identifier）。
