@@ -192,4 +192,74 @@ final class SettingsWindowLayoutTests: XCTestCase {
             XCTAssertNotNil(cell?.textField, "分类单元格 \(row) 的标签必须保持存活")
         }
     }
+
+    // MARK: - 外观页可读性（星尘皮肤下的实机反馈）
+
+    /// 设置窗口必须在流光玻璃之上压一层遮罩：星尘这类亮靛紫底全强度铺底时，
+    /// 白字与卡片名字会被背景压得发灰。顺序：玻璃 → 遮罩 → 内容，且遮罩足够不透明。
+    func test_appearance_scrimSitsAboveGlassBelowContent() {
+        let window = makeSettingsWindow()
+        let bg = window.contentView!
+        guard let glass = bg.subviews.first(where: { $0 is FlowingGlassView }),
+              let split = bg.subviews.compactMap({ $0 as? NSSplitView }).first,
+              let scrim = bg.subviews.first(where: { $0.identifier?.rawValue == "settingsScrim" }) else {
+            return XCTFail("设置窗口应有玻璃 / 遮罩 / 内容三层")
+        }
+        let order = { (v: NSView) in bg.subviews.firstIndex(of: v)! }
+        XCTAssertLessThan(order(glass), order(scrim), "遮罩必须在流光玻璃之上")
+        XCTAssertLessThan(order(scrim), order(split), "遮罩必须在内容之下")
+        XCTAssertEqual(scrim.frame.width, bg.bounds.width, accuracy: 0.5,
+                       "遮罩需铺满窗口（含标题栏区域）")
+        XCTAssertEqual(scrim.frame.height, bg.bounds.height, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(scrim.layer?.backgroundColor?.alpha ?? 0, 0.35,
+                                    "遮罩须足够压暗亮皮肤背景")
+    }
+
+    /// 皮肤卡片：自带浅玻璃底 + hairline（否则深色缩略图会与深色流光背景融在一起）；
+    /// 选中为蓝调浅底 + 2pt 蓝描边；尺寸 168×104。
+    func test_appearance_skinCardSurfaceAndSelection() {
+        let card = SkinCardView(skin: .stardust)
+        XCTAssertEqual(card.intrinsicContentSize, NSSize(width: 168, height: 104))
+        guard let layer = card.layer else { return XCTFail("卡片需 layer-backed") }
+        XCTAssertEqual(layer.cornerRadius, 12)
+        XCTAssertEqual(layer.borderWidth, 1)
+        XCTAssertEqual(layer.borderColor, UITheme.hairline.cgColor)
+        XCTAssertEqual(layer.backgroundColor?.alpha ?? 0, 0.12, accuracy: 0.01,
+                       "未选中卡片底 = cardBackground（白 12%）")
+
+        card.setSelected(true)
+        XCTAssertEqual(layer.borderWidth, 2)
+        XCTAssertEqual(layer.borderColor, UITheme.accent.cgColor)
+        let fill = layer.backgroundColor.flatMap { NSColor(cgColor: $0) }?.usingColorSpace(.sRGB)
+        let accent = UITheme.accent.usingColorSpace(.sRGB)
+        XCTAssertEqual(fill?.alphaComponent ?? 0, 0.14, accuracy: 0.01, "选中底为 14% 强调色")
+        XCTAssertEqual(fill?.redComponent ?? -1, accent?.redComponent ?? -2, accuracy: 0.01)
+
+        card.setSelected(false)
+        XCTAssertEqual(layer.borderWidth, 1)
+        XCTAssertEqual(layer.borderColor, UITheme.hairline.cgColor)
+    }
+
+    /// 外观网格：9 张卡片全部落在面板内（3 列 × 168 + 2 × 16，左缘 24）。
+    func test_appearance_gridFitsPaneWidth() {
+        let pane = AppearanceSettingsPaneView()
+        pane.frame = NSRect(x: 0, y: 0, width: 600, height: 560)
+        pane.layoutSubtreeIfNeeded()
+
+        var cards: [SkinCardView] = []
+        func walk(_ view: NSView) {
+            if let card = view as? SkinCardView { cards.append(card) }
+            view.subviews.forEach(walk)
+        }
+        walk(pane)
+        XCTAssertEqual(cards.count, SkinThemeID.allCases.count, "9 张皮肤卡片全部就位")
+
+        for card in cards {
+            guard let superview = card.superview else { continue }
+            let frame = superview.convert(card.frame, to: pane)
+            XCTAssertGreaterThanOrEqual(frame.minX, 23.5, "卡片左缘越出面板")
+            XCTAssertLessThanOrEqual(frame.maxX, pane.bounds.maxX - 23.5,
+                                     "卡片右缘越出面板：\(frame)")
+        }
+    }
 }

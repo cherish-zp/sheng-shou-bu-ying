@@ -59,6 +59,17 @@ final class SettingsWindow: NSWindow, NSWindowDelegate, NSTableViewDataSource, N
         split.translatesAutoresizingMaskIntoConstraints = false
         bg.addSubview(split)
 
+        // 设置页遮罩：流光背景保持可见，但压暗一档，让标题 / 说明 / 卡片成为前景。
+        // 星尘这类亮靛紫底在全强度下会把白字和卡片名字压得发灰（实机反馈），
+        // 遮罩只作用于设置窗口——其它浮层仍保留各自皮肤的亮度。
+        let scrim = NSView()
+        scrim.identifier = NSUserInterfaceItemIdentifier("settingsScrim")
+        scrim.wantsLayer = true
+        scrim.layer?.backgroundColor = NSColor(srgbRed: 0.015, green: 0.012, blue: 0.03, alpha: 0.42).cgColor
+        scrim.frame = bg.bounds
+        scrim.autoresizingMask = [.width, .height]
+        bg.addSubview(scrim, positioned: .below, relativeTo: split)
+
         // 左侧分类栏：透明容器（玻璃从底层透出）+ 右缘 hairline 分隔线
         let sidebar = NSView()
         sidebar.translatesAutoresizingMaskIntoConstraints = false
@@ -209,6 +220,10 @@ private final class SettingsSidebarRowView: NSTableRowView {
         let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
         UITheme.cardBackground.setFill()
         path.fill()
+        // 1pt hairline：亮皮肤（星尘）下纯白半透明底会糊成一片，描边给出清晰的边界
+        UITheme.hairline.setStroke()
+        path.lineWidth = 1
+        path.stroke()
     }
 
     override var interiorBackgroundStyle: NSView.BackgroundStyle {

@@ -75,7 +75,7 @@ final class AppearanceSettingsPaneView: NSView {
         let grid = NSStackView(views: rows)
         grid.orientation = .vertical
         grid.alignment = .leading
-        grid.spacing = 14
+        grid.spacing = 16
         stack.addArrangedSubview(grid)
 
         NSLayoutConstraint.activate([
@@ -142,6 +142,7 @@ final class AppearanceSettingsPaneView: NSView {
 
         let pool = Set(SkinPlan.sanitizedPool(preference.randomPool).map(\.rawValue))
         for (skin, card) in cardViews {
+            card.refreshChrome()
             card.setSelected(skin == current)
             card.setPoolMembership(randomOn && pool.contains(skin.rawValue))
             card.setCheckVisible(randomOn)
@@ -152,35 +153,45 @@ final class AppearanceSettingsPaneView: NSView {
 // MARK: - 皮肤卡片
 
 /// 皮肤卡片：静态缩略图（底渐变+blob 一次成像，无动画）+ 居中图标 + 底部名称；
-/// 选中描边；随机勾选角标；hover 预览（tracking area）。
+/// 卡片自带一层浅玻璃底与 hairline（否则深色缩略图会与深色流光背景融在一起）；
+/// 选中=蓝色描边+蓝调浅底，hover=提亮卡片底；随机勾选角标；hover 预览（tracking area）。
 final class SkinCardView: NSView {
 
     var onSelect: (() -> Void)?
     var onHoverStart: (() -> Void)?
     var onHoverEnd: (() -> Void)?
 
-    private static let size = NSSize(width: 168, height: 96)
+    /// 卡片 168×104：8pt 内边距 + 64pt 缩略图 + 6pt 间距 + 名称行。
+    private static let size = NSSize(width: 168, height: 104)
+    private static let inset: CGFloat = 8
     private var trackingArea: NSTrackingArea?
     private let checkButton = NSButton(title: "✓", target: nil, action: nil)
+    private var isSelectedSkin = false
+    private var isHovering = false
 
     init(skin: SkinThemeID) {
         super.init(frame: NSRect(origin: .zero, size: Self.size))
         wantsLayer = true
-        layer?.cornerRadius = 10
+        layer?.cornerRadius = 12
         layer?.masksToBounds = false
 
         // 缩略图：静态渲染皮肤规格
         let thumb = SkinThumbView(skin: skin)
         thumb.translatesAutoresizingMaskIntoConstraints = false
-        thumb.layer?.cornerRadius = 8
+        thumb.layer?.cornerRadius = 6
         thumb.layer?.masksToBounds = true
         addSubview(thumb)
 
-        let symbol = NSTextField(labelWithString: "")
         let icon = NSImageView(image: NSImage(
             systemSymbolName: skin.symbolName,
             accessibilityDescription: skin.displayName) ?? NSImage())
         icon.contentTintColor = NSColor.white.withAlphaComponent(0.9)
+        // 亮缩略图（幻彩流光 / 星尘）上白色图标会糊：加一层柔和暗影保住轮廓
+        let iconShadow = NSShadow()
+        iconShadow.shadowColor = NSColor.black.withAlphaComponent(0.45)
+        iconShadow.shadowBlurRadius = 6
+        iconShadow.shadowOffset = NSSize(width: 0, height: -1)
+        icon.shadow = iconShadow
         icon.translatesAutoresizingMaskIntoConstraints = false
         thumb.addSubview(icon)
 
@@ -201,20 +212,22 @@ final class SkinCardView: NSView {
         addSubview(checkButton)
 
         NSLayoutConstraint.activate([
-            thumb.topAnchor.constraint(equalTo: topAnchor),
-            thumb.leadingAnchor.constraint(equalTo: leadingAnchor),
-            thumb.trailingAnchor.constraint(equalTo: trailingAnchor),
+            thumb.topAnchor.constraint(equalTo: topAnchor, constant: Self.inset),
+            thumb.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.inset),
+            thumb.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.inset),
             thumb.heightAnchor.constraint(equalToConstant: 64),
 
             icon.centerXAnchor.constraint(equalTo: thumb.centerXAnchor),
             icon.centerYAnchor.constraint(equalTo: thumb.centerYAnchor),
 
-            name.topAnchor.constraint(equalTo: thumb.bottomAnchor, constant: 5),
+            name.topAnchor.constraint(equalTo: thumb.bottomAnchor, constant: 6),
             name.centerXAnchor.constraint(equalTo: centerXAnchor),
 
-            checkButton.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            checkButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            checkButton.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            checkButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
         ])
+
+        applyStyle()
 
         let click = NSClickGestureRecognizer(target: self, action: #selector(clicked))
         addGestureRecognizer(click)
@@ -236,8 +249,17 @@ final class SkinCardView: NSView {
         trackingArea = area
     }
 
-    override func mouseEntered(with event: NSEvent) { onHoverStart?() }
-    override func mouseExited(with event: NSEvent) { onHoverEnd?() }
+    override func mouseEntered(with event: NSEvent) {
+        isHovering = true
+        applyStyle()
+        onHoverStart?()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovering = false
+        applyStyle()
+        onHoverEnd?()
+    }
 
     @objc private func clicked() { onSelect?() }
 
@@ -245,9 +267,30 @@ final class SkinCardView: NSView {
         onSelect?()   // 勾选角标点击 = 选中该皮肤并纳入随机范围（ pool 由 pane 统一刷新）
     }
 
+    /// 卡片底与描边：未选中为浅玻璃底 + hairline；hover 提亮；选中为蓝调浅底 + 2pt 蓝描边。
+    /// 选中优先于 hover，避免悬停时把选中态盖掉。
+    private func applyStyle() {
+        guard let layer else { return }
+        if isSelectedSkin {
+            layer.backgroundColor = UITheme.accent.withAlphaComponent(0.14).cgColor
+            layer.borderWidth = 2
+            layer.borderColor = UITheme.accent.cgColor
+        } else {
+            layer.backgroundColor = (isHovering ? UITheme.cardHover : UITheme.cardBackground).cgColor
+            layer.borderWidth = 1
+            layer.borderColor = UITheme.hairline.cgColor
+        }
+    }
+
     func setSelected(_ selected: Bool) {
-        layer?.borderWidth = selected ? 2 : 0
-        layer?.borderColor = UITheme.accent.cgColor
+        guard isSelectedSkin != selected else { return }
+        isSelectedSkin = selected
+        applyStyle()
+    }
+
+    /// 换肤后刷新卡片 chrome（当前 9 套 chrome 相同；保留以支持后续浅色皮肤）。
+    func refreshChrome() {
+        applyStyle()
     }
 
     func setPoolMembership(_ member: Bool) {
