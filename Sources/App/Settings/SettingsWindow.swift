@@ -612,7 +612,7 @@ final class RecordingSettingsPaneView: NSView {
 /// 未连接显示「未连接」），每台可单独设置阈值；内容超高时纵向滚动。
 /// 设备数据经 `deviceSnapshotProvider` 异步注入（蓝牙采集在后台队列，不阻塞主线程）。
 /// 「页面读取」为实验性兜底：从系统设置蓝牙页读取第三方 HID 设备电量（默认关闭）。
-final class ReminderSettingsPaneView: NSView {
+final class ReminderSettingsPaneView: NSView, NSPopoverDelegate {
 
     /// 设备电量快照来源：调用方传入 completion 即回调（completion 保证在主线程）。
     /// 默认空实现（未接线时设备区显示占位文案）。
@@ -709,6 +709,9 @@ final class ReminderSettingsPaneView: NSView {
     /// 最近一次渲染的展示模型（测试断言用）
     private(set) var visibleDeviceRows: [DeviceRowModel] = []
     private(set) var summaryText: String?
+    /// 阈值编辑浮层（transient，点外部即关）。
+    private var thresholdPopover: NSPopover?
+    private(set) var thresholdEditor: ThresholdEditorViewController?
 
     init(store: ReminderSettingsStore = ReminderSettingsStore(),
          notificationAuthorization: ReminderNotificationAuthorizing? = nil) {
@@ -832,12 +835,11 @@ final class ReminderSettingsPaneView: NSView {
         systemPageSwitch.action = #selector(systemPageReadingChanged(_:))
         systemPageStatusLabel.font = .systemFont(ofSize: 12)
         let pageRow = makeRow(label: "页面读取", controls: [systemPageSwitch, systemPageStatusLabel])
-        // 说明压缩为一行：最小窗口（680×460）下开关必须留在首屏，否则会被
-        // 设备列表顶出可视区（实测被滚出视野后用户看不到开关状态）。
-        let pageHint = NSTextField(labelWithString: "实验性 · 从系统蓝牙页读取第三方设备电量，需常驻一个隐藏的系统设置窗口")
-        pageHint.font = .systemFont(ofSize: 11)
-        pageHint.textColor = UITheme.textSecondary
-        pageHint.lineBreakMode = .byTruncatingTail
+        // 说明收进 tooltip：页面少一行，开关与设备列表都在首屏内
+        let pageTip = "实验性：从系统蓝牙页读取第三方设备电量，需常驻一个隐藏的系统设置窗口（仅读文本，不截屏）"
+        systemPageSwitch.toolTip = pageTip
+        systemPageStatusLabel.toolTip = pageTip
+        pageRow.toolTip = pageTip
 
         // 设备区：两列卡片网格。容器撑满面板宽度，卡片按列均分（逐行对齐）。
         let deviceContainer = NSView()
@@ -852,7 +854,7 @@ final class ReminderSettingsPaneView: NSView {
         let deviceBox = makeGroupBox(title: "设备电量", content: deviceContainer)
 
         let stack = NSStackView(views: [titleLabel, hintLabel, alertBox, alertHint,
-                                        authHintLabel, pageRow, pageHint, deviceBox])
+                                        authHintLabel, pageRow, deviceBox])
         stack.orientation = .vertical
         stack.alignment = .leading
         // 组间 16 / 组内 8：分组关系比同组元素关系更松
@@ -897,24 +899,19 @@ final class ReminderSettingsPaneView: NSView {
         ])
     }
 
-    /// 分组框：与同文件其他 pane 同款（NSBox 需启用内容 Auto Layout 防塌缩）。
-    private func makeGroupBox(title: String, content: NSView) -> NSBox {
-        let box = NSBox()
-        box.title = title
-        box.fillColor = .clear
-        box.borderColor = UITheme.hairline
-        if let titleCell = box.titleCell as? NSTextFieldCell {
-            titleCell.textColor = UITheme.textSecondary
-            titleCell.font = .systemFont(ofSize: 13, weight: .semibold)
-        }
-        box.contentView = content
-        NSLayoutConstraint.activate([
-            box.topAnchor.constraint(equalTo: content.topAnchor, constant: -26),
-            box.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: 12),
-            box.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: -12),
-            box.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: 12),
-        ])
-        return box
+    /// 分组：纯标题 + 间距（不用 NSBox——玻璃主题上框线几乎不可见，
+    /// 反而多一层噪音；层级由 13pt semibold 标题与组间距承担）。
+    private func makeGroupBox(title: String, content: NSView) -> NSView {
+        let heading = NSTextField(labelWithString: title)
+        heading.font = .systemFont(ofSize: 13, weight: .semibold)
+        heading.textColor = UITheme.textSecondary
+        let section = NSStackView(views: [heading, content])
+        section.orientation = .vertical
+        section.alignment = .leading
+        section.spacing = 8
+        section.translatesAutoresizingMaskIntoConstraints = false
+        content.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
+        return section
     }
 
     private func makeRow(label title: String, controls: [NSView]) -> NSView {
@@ -1103,28 +1100,19 @@ final class ReminderSettingsPaneView: NSView {
         batteryLabel.toolTip = row.batteryDetail
         batteryLabel.widthAnchor.constraint(equalToConstant: 40).isActive = true
 
-        // 阈值显示为「读数 / 门槛」的写法（≤26%），与电量并排即可自解释
-        let thresholdLabel = NSTextField(labelWithString: row.thresholdDisplay)
-        thresholdLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        thresholdLabel.textColor = UITheme.textSecondary
-        thresholdLabel.alignment = .right
-        thresholdLabel.widthAnchor.constraint(equalToConstant: 32).isActive = true
-
-        // 步进器只给已连接设备（未连接行阈值显示「—」，无可调项，也减少控件噪音）
-        let stepper = NSStepper()
-        stepper.controlSize = .mini
-        stepper.minValue = Double(ReminderSettingsState.thresholdRange.lowerBound)
-        stepper.maxValue = Double(ReminderSettingsState.thresholdRange.upperBound)
-        stepper.increment = 5
-        stepper.integerValue = row.threshold
-        stepper.identifier = NSUserInterfaceItemIdentifier(row.id)
-        stepper.target = self
-        stepper.action = #selector(deviceThresholdStepperChanged(_:))
-        stepper.toolTip = row.usesDefaultThreshold
-            ? "该设备阈值（默认 \(defaultThreshold)%）；调整后单独生效，调回 \(defaultThreshold)% 即恢复默认"
-            : "该设备阈值（已单独设置）；调回 \(defaultThreshold)% 即恢复默认"
-        stepper.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        stepper.isHidden = !row.connected
+        // 阈值显示为「读数 / 门槛」（≤26%）；点击弹小浮层调整，行内不再常驻步进器
+        let thresholdButton = NSButton(title: row.thresholdDisplay, target: self,
+                                       action: #selector(thresholdTapped(_:)))
+        thresholdButton.isBordered = false
+        thresholdButton.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        thresholdButton.contentTintColor = UITheme.textSecondary
+        thresholdButton.alignment = .right
+        thresholdButton.identifier = NSUserInterfaceItemIdentifier(row.id)
+        thresholdButton.isEnabled = row.connected
+        thresholdButton.toolTip = row.connected
+            ? "点击调整该设备阈值（默认 \(defaultThreshold)%）"
+            : "设备未连接，连接后可调整阈值"
+        thresholdButton.widthAnchor.constraint(equalToConstant: 40).isActive = true
 
         // 每台设备独立的提醒开关（默认关）；未连接设备无法监控，禁用并说明原因
         // 用 mini 尺寸：两列网格里要给设备名留出宽度（780 窗口下名称列仅 ~100pt）
@@ -1137,7 +1125,7 @@ final class ReminderSettingsPaneView: NSView {
         alertSwitch.toolTip = row.connected ? "开启后该设备电量低于阈值时通知" : "设备未连接，连接后可开启提醒"
         alertSwitch.widthAnchor.constraint(equalToConstant: 30).isActive = true
 
-        let card = NSStackView(views: [nameLabel, batteryLabel, thresholdLabel, stepper, alertSwitch])
+        let card = NSStackView(views: [nameLabel, batteryLabel, thresholdButton, alertSwitch])
         card.orientation = .horizontal
         card.alignment = .centerY
         card.spacing = 4
@@ -1154,21 +1142,144 @@ final class ReminderSettingsPaneView: NSView {
         return card
     }
 
+    func popoverDidClose(_ notification: Notification) {
+        thresholdPopover = nil
+        thresholdEditor = nil
+        // 阈值变化会影响低电量标红，关闭后按新设置重绘
+        refreshDevices()
+    }
+
     // MARK: - 单设备阈值
 
-    /// 单设备阈值步进器：写入覆盖；调回默认阈值即删除覆盖（恢复跟随默认）。
-    @objc private func deviceThresholdStepperChanged(_ sender: NSStepper) {
-        guard let id = sender.identifier?.rawValue else { return }
-        let value = ReminderSettingsState.clamped(sender.integerValue)
+    /// 点阈值读数：弹出小浮层调整（步长 5，可一键跟随默认）。
+    @objc private func thresholdTapped(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue,
+              let row = visibleDeviceRows.first(where: { $0.id == id }), row.connected else { return }
+        let editor = ThresholdEditorViewController(value: row.threshold,
+                                                   defaultValue: store.load().batteryThreshold)
+        editor.onChange = { [weak self] value in
+            self?.applyThreshold(value, for: id)
+            self?.updateThresholdButton(id: id, value: value)
+        }
+        editor.onReset = { [weak self] in
+            guard let self else { return }
+            let fallback = self.store.load().batteryThreshold
+            self.applyThreshold(fallback, for: id)
+            self.updateThresholdButton(id: id, value: fallback)
+            self.thresholdPopover?.close()
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.delegate = self
+        popover.contentViewController = editor
+        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
+        thresholdPopover = popover
+        thresholdEditor = editor
+    }
+
+    /// 写入单设备阈值：等于默认阈值即删除覆盖（恢复跟随默认）。内部接口便于测试。
+    func applyThreshold(_ value: Int, for id: String) {
+        let clamped = ReminderSettingsState.clamped(value)
         let defaultThreshold = store.load().batteryThreshold
         persist { state in
-            if value == defaultThreshold {
+            if clamped == defaultThreshold {
                 state.perDeviceThresholds[id] = nil
             } else {
-                state.perDeviceThresholds[id] = value
+                state.perDeviceThresholds[id] = clamped
             }
         }
-        refreshDevices()
+    }
+
+    private func updateThresholdButton(id: String, value: Int) {
+        func findButton(_ view: NSView) -> NSButton? {
+            for sub in view.subviews {
+                if let button = sub as? NSButton, button.identifier?.rawValue == id { return button }
+                if let found = findButton(sub) { return found }
+            }
+            return nil
+        }
+        findButton(deviceListStack)?.title = "≤\(value)%"
     }
 }
 
+
+/// 阈值编辑浮层（点设备行的「≤26%」弹出）：
+/// 步长 5、范围 5–95；调回默认阈值即恢复跟随默认，故提供「跟随默认」一键。
+/// 行内不再常驻步进器——14 行设备时那些小控件是噪音。
+final class ThresholdEditorViewController: NSViewController {
+
+    var onChange: ((Int) -> Void)?
+    var onReset: (() -> Void)?
+
+    private let valueLabel = NSTextField(labelWithString: "")
+    private let stepper = NSStepper()
+    private let resetButton = NSButton(title: "跟随默认", target: nil, action: nil)
+    private let defaultValue: Int
+    private(set) var value: Int
+
+    init(value: Int, defaultValue: Int) {
+        self.value = value
+        self.defaultValue = defaultValue
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("unsupported") }
+
+    override func loadView() {
+        let caption = NSTextField(labelWithString: "阈值")
+        caption.font = .systemFont(ofSize: 12)
+        caption.textColor = UITheme.textPrimary
+
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        valueLabel.textColor = UITheme.textSecondary
+        valueLabel.alignment = .right
+        valueLabel.widthAnchor.constraint(equalToConstant: 40).isActive = true
+
+        stepper.minValue = Double(ReminderSettingsState.thresholdRange.lowerBound)
+        stepper.maxValue = Double(ReminderSettingsState.thresholdRange.upperBound)
+        stepper.increment = 5
+        stepper.integerValue = value
+        stepper.target = self
+        stepper.action = #selector(stepperChanged)
+
+        resetButton.isBordered = false
+        resetButton.font = .systemFont(ofSize: 11)
+        resetButton.contentTintColor = UITheme.textSecondary
+        resetButton.target = self
+        resetButton.action = #selector(resetTapped)
+
+        let row = NSStackView(views: [caption, valueLabel, stepper])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        let stack = NSStackView(views: [row, resetButton])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        view = stack
+        updateLabel()
+    }
+
+    /// 设置数值并回调（浮层内步进器 / 测试共用）。
+    func setValue(_ newValue: Int) {
+        value = ReminderSettingsState.clamped(newValue)
+        stepper.integerValue = value
+        updateLabel()
+        onChange?(value)
+    }
+
+    private func updateLabel() {
+        valueLabel.stringValue = "≤\(value)%"
+        resetButton.isEnabled = value != defaultValue
+        resetButton.toolTip = "恢复为默认阈值 \(defaultValue)%"
+    }
+
+    @objc private func stepperChanged() {
+        setValue(stepper.integerValue)
+    }
+
+    @objc private func resetTapped() {
+        onReset?()
+    }
+}

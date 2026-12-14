@@ -195,8 +195,8 @@ final class ReminderSettingsPaneTests: XCTestCase {
 
 // MARK: - 单设备阈值（UI）
 
-    /// 每行阈值直接显示数值 + 小步进器：调整即写入覆盖；调回默认值即删除覆盖。
-    func test_deviceRowThresholdStepperPersistsOverride() throws {
+    /// 阈值以「读数」按钮显示（≤20%），点击弹浮层调整；写入等于默认值即删除覆盖。
+    func test_deviceThresholdReadingButtonAndApply() throws {
         let pane = ReminderSettingsPaneView(store: store)
         let devices = [BluetoothDeviceBattery(id: "KB-01", name: "键盘", connected: true, batteryPercent: 25)]
         pane.deviceSnapshotProvider = { completion in completion(devices) }
@@ -206,19 +206,32 @@ final class ReminderSettingsPaneTests: XCTestCase {
         pane.isHidden = false
         spin()
 
-        let stepper = try XCTUnwrap(findStepper(in: pane, id: "KB-01"))
-        XCTAssertEqual(stepper.integerValue, 20, "初始跟随默认阈值")
-        XCTAssertEqual(stepper.increment, 5)
+        let button = try XCTUnwrap(thresholdButton(in: pane, id: "KB-01"))
+        XCTAssertEqual(button.title, "≤20%", "阈值以读数样式显示")
+        XCTAssertTrue(button.isEnabled)
 
-        stepper.integerValue = 30
-        stepper.sendAction(stepper.action, to: stepper.target)
+        // 浮层里的步进 → applyThreshold（等于默认值即清除覆盖）
+        pane.applyThreshold(30, for: "KB-01")
         XCTAssertEqual(store.load().perDeviceThresholds["KB-01"], 30, "调整即持久化")
-        XCTAssertFalse(pane.visibleDeviceRows.first?.usesDefaultThreshold ?? true)
-
-        // 调回默认值：删除覆盖，恢复跟随默认
-        stepper.integerValue = 20
-        stepper.sendAction(stepper.action, to: stepper.target)
+        pane.applyThreshold(20, for: "KB-01")
         XCTAssertNil(store.load().perDeviceThresholds["KB-01"], "调回默认值即删除覆盖")
+    }
+
+    /// 浮层控制器：步长 5、范围夹紧、重置回调。
+    func test_thresholdEditorClampsAndResets() {
+        let editor = ThresholdEditorViewController(value: 25, defaultValue: 20)
+        _ = editor.view   // 触发 loadView
+        var changes: [Int] = []
+        var resets = 0
+        editor.onChange = { changes.append($0) }
+        editor.onReset = { resets += 1 }
+
+        editor.setValue(30)
+        XCTAssertEqual(changes, [30])
+        editor.setValue(200)
+        XCTAssertEqual(editor.value, 95, "超出上限夹紧")
+        editor.setValue(1)
+        XCTAssertEqual(editor.value, 5, "低于下限夹紧")
     }
 
     /// 单设备阈值影响低电量标红：同一 25% 电量，鼠标阈值 30 标红、键盘默认 20 不标红。
@@ -456,15 +469,15 @@ final class ReminderSettingsPaneTests: XCTestCase {
         let toggle = try XCTUnwrap(deviceSwitch(in: pane, id: "OLD-01"))
         XCTAssertFalse(toggle.isEnabled, "未连接设备不能开启提醒")
         XCTAssertEqual(toggle.state, .off)
-        XCTAssertTrue(try XCTUnwrap(findStepper(in: pane, id: "OLD-01")).isHidden,
-                      "未连接设备不显示阈值步进器")
+        XCTAssertFalse(try XCTUnwrap(thresholdButton(in: pane, id: "OLD-01")).isEnabled,
+                       "未连接设备阈值不可调")
     }
 
-    /// 按 id 找设备行上的阈值步进器（行内控件以归一化设备 id 作为 identifier）。
-    private func findStepper(in view: NSView, id: String) -> NSStepper? {
+    /// 按 id 找设备行上的阈值读数按钮（行内控件以归一化设备 id 作为 identifier）。
+    private func thresholdButton(in view: NSView, id: String) -> NSButton? {
         for sub in view.subviews {
-            if let stepper = sub as? NSStepper, stepper.identifier?.rawValue == id { return stepper }
-            if let found = findStepper(in: sub, id: id) { return found }
+            if let button = sub as? NSButton, button.identifier?.rawValue == id { return button }
+            if let found = thresholdButton(in: sub, id: id) { return found }
         }
         return nil
     }
