@@ -466,9 +466,9 @@ final class ReminderSettingsPaneTests: XCTestCase {
     }
 
     /// 按 id 找设备行上的开关（行开关以归一化设备 id 作为 identifier）。
-    private func deviceSwitch(in view: NSView, id: String) -> NSSwitch? {
+    private func deviceSwitch(in view: NSView, id: String) -> ThemedSwitch? {
         for sub in view.subviews {
-            if let toggle = sub as? NSSwitch, toggle.identifier?.rawValue == id { return toggle }
+            if let toggle = sub as? ThemedSwitch, toggle.identifier?.rawValue == id { return toggle }
             if let found = deviceSwitch(in: sub, id: id) { return found }
         }
         return nil

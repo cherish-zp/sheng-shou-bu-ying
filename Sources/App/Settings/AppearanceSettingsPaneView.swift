@@ -6,7 +6,7 @@ import AppKit
 final class AppearanceSettingsPaneView: NSView {
 
     private var cardViews: [SkinThemeID: SkinCardView] = [:]
-    private var randomSwitch = NSSwitch()
+    private var randomSwitch = ThemedSwitch()
     private var randomHint = NSTextField(labelWithString: "")
     private var skinObserver: NSObjectProtocol?
 
@@ -59,7 +59,6 @@ final class AppearanceSettingsPaneView: NSView {
         randomRow.orientation = .horizontal
         randomRow.alignment = .centerY
         randomRow.spacing = 10
-        randomSwitch.controlSize = .regular
         randomSwitch.target = self
         randomSwitch.action = #selector(randomToggled)
         stack.addArrangedSubview(randomRow)

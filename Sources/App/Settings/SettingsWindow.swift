@@ -437,8 +437,8 @@ final class PinSettingsPaneView: NSView {
 /// 帧率 30/60。更改立即写入 RecordingConfigStore 持久化，下次开录即生效。
 final class RecordingSettingsPaneView: NSView {
 
-    private let systemAudioSwitch = NSSwitch()
-    private let micSwitch = NSSwitch()
+    private let systemAudioSwitch = ThemedSwitch()
+    private let micSwitch = ThemedSwitch()
     private let frameRateControl = NSSegmentedControl(labels: ["30 fps", "60 fps"],
                                                       trackingMode: .selectOne, target: nil, action: nil)
     private let store = RecordingConfigStore()
@@ -464,7 +464,6 @@ final class RecordingSettingsPaneView: NSView {
 
         for sw in [systemAudioSwitch, micSwitch] {
             sw.target = self
-            sw.controlSize = .regular
         }
         systemAudioSwitch.action = #selector(systemAudioChanged(_:))
         micSwitch.action = #selector(micChanged(_:))
@@ -564,12 +563,12 @@ final class RecordingSettingsPaneView: NSView {
 
     // MARK: - 动作
 
-    @objc private func systemAudioChanged(_ sender: NSSwitch) {
+    @objc private func systemAudioChanged(_ sender: ThemedSwitch) {
         persist { $0.systemAudioEnabled = sender.state == .on }
     }
 
     /// 麦克风开启时请求权限：拒绝则回拨开关；已拒绝过则提示去系统设置。
-    @objc private func micChanged(_ sender: NSSwitch) {
+    @objc private func micChanged(_ sender: ThemedSwitch) {
         guard sender.state == .on else {
             persist { $0.microphoneEnabled = false }
             return
@@ -622,7 +621,7 @@ final class ReminderSettingsPaneView: NSView {
     }
 
     /// 实验性：从系统设置蓝牙页读取第三方设备电量。
-    let systemPageSwitch = NSSwitch()
+    let systemPageSwitch = ThemedSwitch()
     private let systemPageStatusLabel = NSTextField(labelWithString: "")
 
     /// 设备行展示模型。
@@ -826,7 +825,6 @@ final class ReminderSettingsPaneView: NSView {
         deviceListStack.addArrangedSubview(devicePlaceholder)
 
         // 页面读取（实验性）：放在设备区底部——它只影响第三方设备电量的来源
-        systemPageSwitch.controlSize = .regular
         systemPageSwitch.target = self
         systemPageSwitch.action = #selector(systemPageReadingChanged(_:))
         systemPageStatusLabel.font = .systemFont(ofSize: 12)
@@ -936,8 +934,8 @@ final class ReminderSettingsPaneView: NSView {
         repeatIntervalPopup.selectItem(withTag: Int(state.alertRepeatIntervalSeconds))
     }
 
-    /// 开关旁的文字状态：窗口未激活时 NSSwitch 会渲染成灰色轨道（AppKit 默认），
-    /// 单看开关难以判断，故用明确文案兜底。
+    /// 开关旁的文字状态：即使自绘开关颜色已不随焦点变化，也给出明确的
+    /// 「已开启 / 未开启」文案，避免用户仅凭颜色判断。
     private func updateSystemPageStatusLabel() {
         let on = systemPageSwitch.state == .on
         systemPageStatusLabel.stringValue = on ? "已开启" : "未开启"
@@ -956,7 +954,7 @@ final class ReminderSettingsPaneView: NSView {
 
     /// 单设备提醒开关：写入按设备启用集合；首次开启时才请求通知权限
     /// （Apple 建议：在能解释用途的上下文中请求，避免首启即弹）。
-    @objc private func deviceAlertToggled(_ sender: NSSwitch) {
+    @objc private func deviceAlertToggled(_ sender: ThemedSwitch) {
         guard let id = sender.identifier?.rawValue else { return }
         let on = sender.state == .on
         persist { $0.setAlertEnabled(on, for: id) }
@@ -970,7 +968,7 @@ final class ReminderSettingsPaneView: NSView {
     }
 
     /// 页面读取开关：立即持久化（运行时据此启停 AX 读取与窗口还原）。
-    @objc private func systemPageReadingChanged(_ sender: NSSwitch) {
+    @objc private func systemPageReadingChanged(_ sender: ThemedSwitch) {
         let on = sender.state == .on
         updateSystemPageStatusLabel()
         persist { $0.systemPageBatteryReadingEnabled = on }
@@ -1118,8 +1116,7 @@ final class ReminderSettingsPaneView: NSView {
         stepper.widthAnchor.constraint(equalToConstant: 16).isActive = true
 
         // 每台设备独立的提醒开关（默认关）；未连接设备无法监控，禁用并说明原因
-        let alertSwitch = NSSwitch()
-        alertSwitch.controlSize = .mini
+        let alertSwitch = ThemedSwitch(style: .mini)
         alertSwitch.state = row.alertEnabled ? .on : .off
         alertSwitch.identifier = NSUserInterfaceItemIdentifier(row.id)
         alertSwitch.target = self

@@ -26,6 +26,9 @@ public enum UITheme {
 
     /// 主强调色（系统蓝，对齐浮引 AccentColor）。
     public static let accent = NSColor.systemBlue
+
+    /// 当前皮肤是否深色族（自绘控件据此选轨道/文字色）。
+    public static var prefersDark: Bool { SkinStore.shared.currentChrome.prefersDark }
     public static let destructive = NSColor.systemRed
     public static let success = NSColor.systemGreen
     public static let warning = NSColor.systemOrange
