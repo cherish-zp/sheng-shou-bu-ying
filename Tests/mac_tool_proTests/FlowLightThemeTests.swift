@@ -1086,7 +1086,7 @@ extension FlowLightThemeTests {
         let hidden: CFTimeInterval = 12
         let from: SkinThemeID = .aurora
         for skin in SkinThemeID.allCases where skin != from {
-            let glass = FlowingGlassView(skin: from)
+            let glass = FlowingGlassView(skin: from, reduceMotion: false)
             glass.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
             glass.layoutSubtreeIfNeeded()
             glass.syncPauseStateForTesting(forceVisible: true)          // 运行态
