@@ -24,7 +24,7 @@ final class FlowLightThemeTests: XCTestCase {
         // backing layer 为容器：底渐变(axial) + blob 图像层（CGImage 预渲染——
         // macOS 26 径向/conic 子层不渲染，真机实证）
         let spec = SkinThemeID.aurora.backdropSpec
-        let glass = FlowingGlassView(skin: .aurora)
+        let glass = FlowingGlassView(skin: .aurora, reduceMotion: false)
         glass.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
 
         XCTAssertFalse(glass is NSVisualEffectView, "不得基于特效视图（会干扰动画）")
@@ -45,7 +45,7 @@ final class FlowLightThemeTests: XCTestCase {
     }
 
     func test_flowingGlass_switchSkin_rebuildsLayers() {
-        let glass = FlowingGlassView(skin: .calm)
+        let glass = FlowingGlassView(skin: .calm, reduceMotion: false)
         glass.layoutSubtreeIfNeeded()
         func countLayers(_ root: CALayer) -> Int {
             var n = 0
@@ -63,7 +63,7 @@ final class FlowLightThemeTests: XCTestCase {
 
     /// 幻彩流光 1:1 结构：双彩环（环带遮罩烘进位图，挂 contents）。
     func test_flowingGlass_prismaticHasRingImages() {
-        let glass = FlowingGlassView(skin: .prismaticFlow)
+        let glass = FlowingGlassView(skin: .prismaticFlow, reduceMotion: false)
         glass.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
         var names: [String] = []
         func walk(_ layer: CALayer) {
@@ -80,7 +80,7 @@ final class FlowLightThemeTests: XCTestCase {
 
     /// 流星 1:1 结构：6 条独立流星层。
     func test_flowingGlass_meteorHasSixStreaks() {
-        let glass = FlowingGlassView(skin: .meteor)
+        let glass = FlowingGlassView(skin: .meteor, reduceMotion: false)
         glass.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
         var names: [String] = []
         func walk(_ layer: CALayer) {
@@ -97,7 +97,7 @@ final class FlowLightThemeTests: XCTestCase {
     /// 亮色皮肤（丝带）实渲染：大面积高饱和像素，纯白/纯灰 = 渲染失败。
     func test_flowingGlass_rendersSaturatedPixels() throws {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 120))
-        let glass = FlowingGlassView(skin: .ribbon)
+        let glass = FlowingGlassView(skin: .ribbon, reduceMotion: false)
         glass.frame = container.bounds
         container.addSubview(glass)
         container.layoutSubtreeIfNeeded()
@@ -120,7 +120,7 @@ final class FlowLightThemeTests: XCTestCase {
     /// 默认皮肤（极光）实渲染：不能是纯白（浅色玻璃时代的回归防线）。
     func test_flowingGlass_auroraDarkNotWhite() throws {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 120))
-        let glass = FlowingGlassView(skin: .aurora)
+        let glass = FlowingGlassView(skin: .aurora, reduceMotion: false)
         glass.frame = container.bounds
         container.addSubview(glass)
         container.layoutSubtreeIfNeeded()
@@ -305,7 +305,7 @@ extension FlowLightThemeTests {
         var checked = 0
         for skin in SkinThemeID.allCases {
             let spec = skin.backdropSpec
-            let glass = FlowingGlassView(skin: skin)
+            let glass = FlowingGlassView(skin: skin, reduceMotion: false)
             glass.frame = NSRect(origin: .zero, size: size)
             glass.layoutSubtreeIfNeeded()   // 触发 layout()：轨迹动画在尺寸就绪后挂载
             for (index, blob) in spec.blobs.enumerated() where blob.orbitPeriod > 0 {
@@ -358,7 +358,7 @@ extension FlowLightThemeTests {
 
     /// 悬停涌动（官方文案「悬停时流光涌动」）：surge 提速后可恢复 1×。
     func test_engine_surge_speedsUpAndRestores() {
-        let glass = FlowingGlassView(skin: .calm)
+        let glass = FlowingGlassView(skin: .calm, reduceMotion: false)
         glass.frame = NSRect(x: 0, y: 0, width: 200, height: 150)
         glass.syncPauseStateForTesting(forceVisible: true)
         XCTAssertEqual(glass.containerSpeedForTesting, 1.0)
@@ -370,7 +370,7 @@ extension FlowLightThemeTests {
 
     /// 遮挡事件去抖：可见态同步循环不得反复重挂流星动画（相位重置=抖动/呆板）。
     func test_engine_occlusionChurn_doesNotReattachAnimations() {
-        let glass = FlowingGlassView(skin: .meteor)
+        let glass = FlowingGlassView(skin: .meteor, reduceMotion: false)
         glass.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
         glass.syncPauseStateForTesting(forceVisible: true)
         XCTAssertEqual(glass.decorationAttachCountForTesting, 1, "首次可见挂载一次")
@@ -432,7 +432,7 @@ extension FlowLightThemeTests {
 
     /// 涌动节流：连续 mouseMove 只计一次涌动（不反复重置衰减计时）。
     func test_surge_throttled() {
-        let glass = FlowingGlassView(skin: .calm)
+        let glass = FlowingGlassView(skin: .calm, reduceMotion: false)
         glass.frame = NSRect(x: 0, y: 0, width: 200, height: 150)
         glass.syncPauseStateForTesting(forceVisible: true)
         glass.surge()
@@ -451,7 +451,7 @@ extension FlowLightThemeTests {
     /// 暂停判定必须基于 window.isVisible（我们自己的 orderOut 语义），
     /// 不得信任 occlusionState（macOS 26 对悬浮面板误判）。
     func test_pauseGate_usesIsVisible_notOcclusionState() {
-        let glass = FlowingGlassView(skin: .calm)
+        let glass = FlowingGlassView(skin: .calm, reduceMotion: false)
         glass.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -479,9 +479,11 @@ extension FlowLightThemeTests {
     /// 星点位置动画 = 单向匀速穿越：linear、无 autoreverse（钟摆=跳掉感根源）、
     /// 首末点均在画布边界外（回绕跳变不可见）。
     func test_starPath_oneWayLinearSweep_exitsCanvas() throws {
-        let thumb = FlowingGlassView(skin: .stardust)
+        let thumb = FlowingGlassView(skin: .stardust, reduceMotion: false)
         thumb.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
-        thumb.layoutSubtreeIfNeeded()
+        // 直接调用 layout()：无窗口/CI 环境下 layoutSubtreeIfNeeded 不保证触发布局，
+        // 星点穿越动画就不会挂载（CI 上实测全部 starSweep 为 nil）
+        thumb.layout()
 
         var checked = 0
         func walk(_ layer: CALayer) {
@@ -514,9 +516,11 @@ extension FlowLightThemeTests {
 
     /// 每颗星进入点互不相同（用户验收「从头来的位置都是不一样的」）。
     func test_starPath_entryPointsDistinct() throws {
-        let thumb = FlowingGlassView(skin: .stardust)
+        let thumb = FlowingGlassView(skin: .stardust, reduceMotion: false)
         thumb.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
-        thumb.layoutSubtreeIfNeeded()
+        // 直接调用 layout()：无窗口/CI 环境下 layoutSubtreeIfNeeded 不保证触发布局，
+        // 星点穿越动画就不会挂载（CI 上实测全部 starSweep 为 nil）
+        thumb.layout()
 
         var entries: Set<String> = []
         var durations: Set<Double> = []
@@ -571,7 +575,7 @@ extension FlowLightThemeTests {
     /// 1) 整体非黑：地平线区亮度 ≥ 0.05 且蓝主导（b > r）——真实夜空是深蓝；
     /// 2) 下亮上暗：地平线区亮度 > 天顶区亮度 × 1.3（大气厚度散射）。
     func test_meteor_sky_horizonBlueZenithDark_notBlack() throws {
-        let glass = FlowingGlassView(skin: .meteor)
+        let glass = FlowingGlassView(skin: .meteor, reduceMotion: false)
         glass.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
         glass.layoutSubtreeIfNeeded()
 
@@ -609,7 +613,7 @@ extension FlowLightThemeTests {
 
     /// 收集全部星点的分层参数（size/twinkle/辉光/进入点）。
     private func probeStars(_ skin: SkinThemeID, width: CGFloat = 400, height: CGFloat = 300) -> [StarProbe] {
-        let glass = FlowingGlassView(skin: skin)
+        let glass = FlowingGlassView(skin: skin, reduceMotion: false)
         glass.frame = NSRect(x: 0, y: 0, width: width, height: height)
         glass.layoutSubtreeIfNeeded()
         var probes: [StarProbe] = []
@@ -678,7 +682,7 @@ extension FlowLightThemeTests {
     /// （0→1），不得硬切（硬切=跳跃感）。前提是面板**在屏**（层树运行态）——
     /// 隐藏态换肤无画面可过渡，走直接切换（见 test_skinApply_whileHidden_switchesDirectly）。
     func test_skinApply_crossfadesOldAndNewContent() throws {
-        let glass = FlowingGlassView(skin: .calm)
+        let glass = FlowingGlassView(skin: .calm, reduceMotion: false)
         glass.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
         glass.layoutSubtreeIfNeeded()
         glass.syncPauseStateForTesting(forceVisible: true)   // 无窗口 glass 初始是暂停态：先置运行态
@@ -707,7 +711,7 @@ extension FlowLightThemeTests {
 
     /// 首次构建（无旧层）不得触发交叉过渡（正常直出）。
     func test_firstBuild_noCrossfade() {
-        let glass = FlowingGlassView(skin: .calm)
+        let glass = FlowingGlassView(skin: .calm, reduceMotion: false)
         glass.layoutSubtreeIfNeeded()
         let hasOld = glass.layer!.sublayers?.contains {
             ($0.value(forKey: "name") as? String) == "skinContentOld"
@@ -723,7 +727,7 @@ extension FlowLightThemeTests {
     /// 网格层必须挂匀速平移动画：恰好一个网格间距（回绕无缝=图案周期性）、
     /// linear 单向（无往返）、周期 3-8s；并有霓虹脉动。
     func test_gridLayer_scrollAnimation_seamlessWrap() throws {
-        let glass = FlowingGlassView(skin: .grid)
+        let glass = FlowingGlassView(skin: .grid, reduceMotion: false)
         glass.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
         glass.layoutSubtreeIfNeeded()
 
@@ -870,7 +874,7 @@ extension FlowLightThemeTests {
         for size in [CGSize(width: 128, height: 44), CGSize(width: 600, height: 400),
                      CGSize(width: 1472, height: 600)] {
             let label = "\(Int(size.width))x\(Int(size.height))"
-            let glass = FlowingGlassView(skin: .grid)
+            let glass = FlowingGlassView(skin: .grid, reduceMotion: false)
             glass.frame = NSRect(origin: .zero, size: size)
             glass.layoutSubtreeIfNeeded()
             let grid = try XCTUnwrap(layer(named: "grid", in: glass), "\(label) 应有网格层")
@@ -937,7 +941,7 @@ extension FlowLightThemeTests {
     /// field 容器的遮罩必须是位图层（本机 CAGradientLayer .radial 作 mask 不渲染），
     /// 且拉伸铺满容器——遮罩成「轴比 = 容器宽高比」的椭圆，随面板尺寸自适应。
     func test_fieldMask_isBitmapMask_stretchedToContainer() throws {
-        let glass = FlowingGlassView(skin: .prismaticFlow)
+        let glass = FlowingGlassView(skin: .prismaticFlow, reduceMotion: false)
         glass.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
         glass.layoutSubtreeIfNeeded()
         let field = try XCTUnwrap(layer(named: "field", in: glass), "幻彩流光必须有 field 容器")
@@ -964,7 +968,7 @@ extension FlowLightThemeTests {
                      CGSize(width: 1472, height: 600), CGSize(width: 300, height: 400)]
         for size in sizes {
             let label = "\(Int(size.width))x\(Int(size.height))"
-            let glass = FlowingGlassView(skin: .prismaticFlow)
+            let glass = FlowingGlassView(skin: .prismaticFlow, reduceMotion: false)
             glass.frame = NSRect(origin: .zero, size: size)
             glass.layoutSubtreeIfNeeded()
             let field = try XCTUnwrap(layer(named: "field", in: glass), "\(label) 应有 field 容器")
@@ -1012,7 +1016,7 @@ extension FlowLightThemeTests {
         for size in [CGSize(width: 128, height: 44), CGSize(width: 600, height: 400),
                      CGSize(width: 1472, height: 600)] {
             let label = "\(Int(size.width))x\(Int(size.height))"
-            let glass = FlowingGlassView(skin: .prismaticFlow)
+            let glass = FlowingGlassView(skin: .prismaticFlow, reduceMotion: false)
             glass.frame = NSRect(origin: .zero, size: size)
             glass.layoutSubtreeIfNeeded()
             let field = try XCTUnwrap(layer(named: "field", in: glass), "\(label) 应有 field 容器")
@@ -1140,7 +1144,7 @@ extension FlowLightThemeTests {
         let panel = offscreenPanel()
         defer { panel.orderOut(nil) }
         let width: CGFloat = 600, height: CGFloat = 400
-        let glass = FlowingGlassView(skin: .aurora)
+        let glass = FlowingGlassView(skin: .aurora, reduceMotion: false)
         glass.frame = NSRect(x: 0, y: 0, width: width, height: height)
         panel.contentView!.addSubview(glass)
         glass.layoutSubtreeIfNeeded()
@@ -1224,7 +1228,7 @@ extension FlowLightThemeTests {
     func test_skinApply_whileHidden_switchesDirectly_withoutFadeIn() throws {
         let panel = offscreenPanel()
         defer { panel.orderOut(nil) }
-        let glass = FlowingGlassView(skin: .aurora)
+        let glass = FlowingGlassView(skin: .aurora, reduceMotion: false)
         glass.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
         panel.contentView!.addSubview(glass)
         glass.layoutSubtreeIfNeeded()
@@ -1274,7 +1278,7 @@ extension FlowLightThemeTests {
             (.meteor, "meteor-0", ["meteorFade", "meteorSweep", "meteorGrow"]),
         ]
         for target in cases {
-            let glass = FlowingGlassView(skin: .calm)              // 无窗口 = 隐藏态
+            let glass = FlowingGlassView(skin: .calm, reduceMotion: false)              // 无窗口 = 隐藏态
             glass.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
             glass.layoutSubtreeIfNeeded()
             XCTAssertEqual(glass.containerSpeedForTesting, 0, "无窗口 glass 应为暂停态")
@@ -1409,7 +1413,7 @@ extension FlowLightThemeTests {
                      "hueShift = 0 不得挂色相动画")
 
         // 调色板轮换皮肤（幻彩流光）不挂——rotatePalette 会整体替换 contents
-        let prismatic = FlowingGlassView(skin: .prismaticFlow)
+        let prismatic = FlowingGlassView(skin: .prismaticFlow, reduceMotion: false)
         prismatic.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
         prismatic.layoutSubtreeIfNeeded()
         prismatic.layout()
@@ -1436,7 +1440,7 @@ extension FlowLightThemeTests {
         XCTAssertNil(host.animation(forKey: "ringScaleX"), "等值形变不得挂动画")
         XCTAssertNil(host.animation(forKey: "ringScaleY"))
         // 对照：官方 alternate（幻彩流光谱环）保持往返
-        let prismatic = FlowingGlassView(skin: .prismaticFlow)
+        let prismatic = FlowingGlassView(skin: .prismaticFlow, reduceMotion: false)
         prismatic.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
         prismatic.layoutSubtreeIfNeeded()
         prismatic.layout()
